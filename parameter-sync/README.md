@@ -7,6 +7,12 @@ differ. When the repository should win, it can also write the repository's value
 It uses the Dalus public API (v1, alpha). It is one Python file with no dependencies other than PyYAML. Copy it into
 your repository and adapt it.
 
+![A real run: discover finds the ids, check passes, an engineer changes the value in Dalus, check fails, push writes the repository's value back, and Dalus shows it](docs/demo.gif)
+
+A real run against a local Dalus, 72 seconds ([MP4](docs/demo.mp4)): find the ids with `discover`, `check` passes,
+someone changes `battery_capacity` to 110 in Dalus and `check` fails, the repository sets 150, and `push --apply`
+writes it back. The key is masked on screen.
+
 | Command | What it does | Key permission |
 |---|---|---|
 | `discover` | Lists models, branches, parts and variables so you can find the ids | Read model data |
