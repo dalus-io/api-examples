@@ -1,0 +1,69 @@
+# Compare software parameters with the Dalus model on every pull request and every night.
+# Write the repository's values into Dalus only when someone starts the workflow by hand.
+#
+# Setup:
+#   Settings > Secrets and variables > Actions:
+#     variable DALUS_API_URL        your Dalus origin, for example https://eu.app.dalus.io
+#     secret   DALUS_API_KEY        a key with "Read model data" for the model (Viewer preset)
+#   Settings > Environments > New environment "dalus-write" (add required reviewers):
+#     secret   DALUS_WRITE_API_KEY  a key that can also apply model changes (Editor preset). Store it only in
+#                                   this environment, so no other workflow or job can use it without approval.
+# The jobs are skipped until DALUS_API_URL is set. Pull requests from forks and from Dependabot get no
+# secrets, so the check skips them instead of failing.
+name: Dalus parameters
+
+on:
+  pull_request:
+  schedule:
+    - cron: "17 6 * * *" # catch edits made in Dalus between pull requests
+  workflow_dispatch:
+    inputs:
+      push:
+        description: "Write the repository's values into Dalus"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: parameter-sync
+
+jobs:
+  check:
+    if: >-
+      vars.DALUS_API_URL != '' &&
+      !(github.event_name == 'workflow_dispatch' && inputs.push) &&
+      (github.event_name != 'pull_request' ||
+        (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Compare with Dalus
+        run: python dalus_params.py check
+        env:
+          DALUS_API_URL: ${{ vars.DALUS_API_URL }}
+          DALUS_API_KEY: ${{ secrets.DALUS_API_KEY }}
+
+  push:
+    if: vars.DALUS_API_URL != '' && github.event_name == 'workflow_dispatch' && inputs.push
+    runs-on: ubuntu-latest
+    # Add required reviewers to this environment so a person approves every write to Dalus.
+    environment: dalus-write
+    concurrency: dalus-write # one writer at a time
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Write repository values into Dalus
+        run: python dalus_params.py push --apply
+        env:
+          DALUS_API_URL: ${{ vars.DALUS_API_URL }}
+          DALUS_API_KEY: ${{ secrets.DALUS_WRITE_API_KEY }}

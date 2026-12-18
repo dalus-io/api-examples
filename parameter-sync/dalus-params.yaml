@@ -1,0 +1,19 @@
+# Which Dalus model and branch hold the parameters, and which repository value each Dalus
+# variable must match. Get the ids with `python dalus_params.py discover ...` (see README).
+model: 00000000-0000-4000-8000-000000000000 # model id, from `discover models`
+branch: main # a branch slug from `discover branches`, or its branch id
+
+parameters:
+  # file: path relative to this file; key: dotted path inside it.
+  # unitName and prefix are what the Dalus variable must carry; null means none.
+  # tolerance (optional): allowed absolute difference for numbers. Default 0, an exact match.
+  - file: config/flight.yaml
+    key: power.battery_capacity
+    variableId: 00000000-0000-4000-8000-000000000001
+    unitName: watt hour
+    prefix: null
+  - file: config/flight.yaml
+    key: structure.dry_mass
+    variableId: 00000000-0000-4000-8000-000000000002
+    unitName: gram
+    prefix: kilo

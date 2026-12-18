@@ -1,0 +1,8 @@
+# Example flight-software parameters. In your repository this is whatever file your code reads
+# its constants from. Only the values listed in dalus-params.yaml are compared with Dalus.
+power:
+  battery_capacity: 120 # Wh
+structure:
+  dry_mass: 4.2 # kg
+attitude_control:
+  max_wheel_speed: 6000 # rpm, not tracked in Dalus
