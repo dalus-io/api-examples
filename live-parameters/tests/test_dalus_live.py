@@ -385,6 +385,18 @@ class SnapshotTests(FakeTestCase):
             self.dalus().parameter("power", part="Payload")
         self.assertIn("stopping instead of looping", str(caught.exception))
 
+    def test_an_empty_last_page_is_an_error_not_the_end(self):
+        self.fake.max_page_size = 2
+        self.fake.empty_last_page = True
+        with self.assertRaisesRegex(dalus_live.DalusError, "empty page"):
+            self.dalus().parameter("power", part="Payload")
+
+    def test_a_response_nested_too_deep_is_a_dalus_error(self):
+        self.fake.max_page_size = 2
+        self.fake.deep_next_offset = True
+        with self.assertRaisesRegex(dalus_live.DalusError, "nested deeper"):
+            self.dalus().parameter("power", part="Payload")
+
     def test_an_error_whose_fields_are_not_text_is_still_an_api_error(self):
         # A 503 whose code is a number and whose message is nested too deep to print.
         self.fake.error_body = b'{"code": 5, "message": ' + b"[" * 100000 + b"]" * 100000 + b"}"

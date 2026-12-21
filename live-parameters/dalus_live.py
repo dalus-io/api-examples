@@ -170,6 +170,7 @@ class Client:
             raise DalusError("Dalus sent a response that is not JSON: %s" % error) from None
         if not isinstance(body, dict):
             raise DalusError("Dalus sent a response that is not a JSON object")
+        _check_depth(body)
         return body
 
     def get(self, path, query=None):
@@ -207,6 +208,21 @@ def _read_within_deadline(response, deadline):
         chunks.append(chunk)
 
 
+MAX_JSON_DEPTH = 64  # far deeper than any Dalus response; deep enough nesting breaks printing and copying
+
+
+def _check_depth(body):
+    """Refuse a response nested deeper than MAX_JSON_DEPTH once, where it arrives, instead of letting
+    a field printed or copied later raise RecursionError. Iterative, so it cannot recurse itself."""
+    stack = [(body, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > MAX_JSON_DEPTH:
+            raise DalusError("Dalus sent a response nested deeper than %d levels" % MAX_JSON_DEPTH)
+        children = item.values() if isinstance(item, dict) else item if isinstance(item, list) else ()
+        stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list)))
+
+
 def _javascript_int(text):
     """Dalus is JavaScript: an integer beyond 2^53 it sends is really a double, so read it as one."""
     number = int(text)
@@ -233,6 +249,8 @@ def _next_offset(page, offset, count):
     element and moves forward; anything else would loop forever."""
     next_offset = page.get("nextOffset")
     if next_offset is None:
+        if offset > 0 and count == 0:  # a later page holds at least one element; an empty one hid the rest
+            raise DalusError("Dalus sent an empty page at offset %d; stopping instead of guessing the list ended." % offset)
         return None
     # Dalus sends exactly offset + count: anything else would skip elements or loop.
     if not isinstance(next_offset, int) or isinstance(next_offset, bool) or count == 0 or next_offset != offset + count:

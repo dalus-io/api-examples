@@ -34,6 +34,8 @@ class FakeDalus:
         self.edit_after_requests = None  # (n, times): an edit lands after the n-th model read, `times` times
         self.rate_limits = 0  # answer this many requests with 429
         self.unavailable = 0  # answer this many requests with 503
+        self.empty_last_page = False  # a broken server: the page after the first is empty and final
+        self.deep_next_offset = False  # a broken server: nextOffset nested 200 arrays deep
         self.skip_on_next_offset = 0  # a broken server: nextOffset jumps past this many elements
         self.edit_action = None  # what a scheduled edit changes, beyond the revision
         self.redirect_to = None
@@ -88,6 +90,8 @@ class FakeDalus:
                 if fake.omit_revision and isinstance(body, dict):
                     body.pop("revision", None)
                 data = json.dumps(body).encode()
+                if fake.deep_next_offset and b'"nextOffset": ' in data:
+                    data = data.replace(b'"nextOffset": ', b'"nextOffset": ' + b"[" * 200 + b"1" + b"]" * 200 + b', "x": ', 1)
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
@@ -178,6 +182,9 @@ class FakeDalus:
                         body["nextOffset"] = offset if fake.stuck_next_offset else offset + size
                     if "nextOffset" in body:
                         body["nextOffset"] += fake.skip_on_next_offset
+                    if fake.empty_last_page and offset > 0:
+                        body["model"][collections] = []
+                        body.pop("nextOffset", None)
                     if fake.empty_page_with_next:
                         body["model"][collections] = []
                         body["nextOffset"] = offset + 1
