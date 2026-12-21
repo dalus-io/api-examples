@@ -340,7 +340,7 @@ def _value(variable):
     convert = variable.get("valueStatus") in ("nonFinite", "stale")  # stale takes precedence over nonFinite
 
     def plain(item, depth):
-        if depth > MAX_VALUE_DEPTH:
+        if isinstance(item, (list, dict)) and depth >= MAX_VALUE_DEPTH:  # entering one more level, empty or not
             raise _TooDeep("Dalus sent variable %s with a value nested deeper than %d levels" % (variable["id"], MAX_VALUE_DEPTH))
         if isinstance(item, list):
             return [plain(x, depth + 1) for x in item]
@@ -437,9 +437,10 @@ class Dalus:
 
     def refresh(self):
         """Find the branch and read it again. On failure the previous values stay in place."""
+        started = self.clock()  # max_age counts from when the read began, so a slow read does not stretch it
         branch_id = resolve_branch(self.client, self.model, self.branch)
         snapshot = self._read(branch_id)
-        self._branch_id, self._snapshot, self._loaded_at = branch_id, snapshot, self.clock()
+        self._branch_id, self._snapshot, self._loaded_at = branch_id, snapshot, started
 
     def _current(self):
         if self._snapshot is None or (self.max_age is not None and self.clock() - self._loaded_at > self.max_age):

@@ -63,7 +63,8 @@ print("values from Dalus revision", dalus.revision)
   someone changes the unit or the prefix in Dalus, the lookup raises `UnitMismatch` instead of handing your code
   0.12 kWh as if it were 0.12 Wh. Use the unit names `list` prints. Without `unit`, nothing is checked.
 - **Formulas.** A variable computed by a formula reads as its current result. If Dalus could not recalculate it,
-  the lookup raises `StaleValue`; pass `allow_stale=True` to take the last value anyway. `Infinity`, `-Infinity`
+  the lookup raises `StaleValue`; pass `allow_stale=True` to take the value Dalus holds anyway (its last
+  result, or one computed from other stale values). `Infinity`, `-Infinity`
   and `NaN` arrive as Python floats. JSON cannot carry them, so the API sends them as text and marks the variable;
   a text value spelled exactly `NaN` in such a variable cannot be told apart from the number.
 - **One read per run.** The first lookup reads every part and variable of the branch at one revision, and later

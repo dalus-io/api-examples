@@ -273,6 +273,12 @@ class ValueStatusTests(FakeTestCase):
         self.assertEqual(len(dalus.parameter("table").value[1]), 2)
 
     def test_a_value_nested_too_deep_is_refused_and_the_rest_stays_readable(self):
+        empty = []
+        for _ in range(32):
+            empty = [empty]  # 33 lists, the innermost empty
+        self.fake.add_variable("empty33", empty, None, None, self.power)
+        with self.assertRaisesRegex(dalus_live.DalusError, "value nested deeper than 32"):
+            self.dalus().parameter("empty33")
         for levels in (33, 61, 600):
             with self.subTest(levels=levels):
                 deep = 1
@@ -339,6 +345,21 @@ class SnapshotTests(FakeTestCase):
         now[0] += 59
         self.assertEqual(dalus.parameter("power", part="Payload").value, 18)
         now[0] += 2
+        self.assertEqual(dalus.parameter("power", part="Payload").value, 60)
+
+    def test_max_age_counts_from_when_the_read_began(self):
+        now = [1000.0]
+        dalus = self.dalus(max_age=60, clock=lambda: now[0])
+        read = dalus._read
+
+        def slow_read(branch_id):  # the read itself takes 45 s
+            now[0] += 45
+            return read(branch_id)
+
+        dalus._read = slow_read
+        dalus.parameter("power", part="Payload")  # began at 1000, loaded at 1045
+        self.fake.set_value(self.payload_power, 60)
+        now[0] += 20  # 1065: 65 s after the read began, 20 s after it finished
         self.assertEqual(dalus.parameter("power", part="Payload").value, 60)
 
     def test_a_parameter_keeps_the_owners_of_its_own_revision(self):
