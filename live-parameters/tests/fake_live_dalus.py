@@ -38,6 +38,8 @@ class FakeDalus:
         self.stuck_next_offset = False
         self.omit_revision = False
         self.branch_values = {}  # branchId -> {variable id: value} that differs from main
+        self.branch_parts = {}  # branchId -> parts list that differs from main
+        self.error_body = None  # raw body for every error response
         self.truncated_errors = 0  # answer this many requests with a 503 whose body is cut short
         self.empty_page_with_next = False  # a broken server: an empty page that still has nextOffset
         self.drop_collection_key = False  # a model read whose model object lacks the collection
@@ -65,7 +67,7 @@ class FakeDalus:
         self.version += 1
 
     def revision(self):
-        state = json.dumps({"v": self.variables, "p": self.parts, "b": self.branch_values, "n": self.version}, sort_keys=True)
+        state = json.dumps({"v": self.variables, "p": self.parts, "b": self.branch_values, "bp": self.branch_parts, "n": self.version}, sort_keys=True)
         return hashlib.sha256(state.encode()).hexdigest()[:16]
 
     def model_reads(self):
@@ -101,6 +103,14 @@ class FakeDalus:
                     time.sleep(fake.drip_seconds)
 
             def _error(self, status, code, message, headers=None):
+                if fake.error_body is not None:
+                    self.send_response(status)
+                    self.send_header("Content-Length", str(len(fake.error_body)))
+                    for key, value in (headers or {}).items():
+                        self.send_header(key, value)
+                    self.end_headers()
+                    self.wfile.write(fake.error_body)
+                    return
                 if fake.echo_key_in_errors:
                     message += " (got Authorization: %s)" % self.headers.get("Authorization")
                 self._send(status, {"code": code, "message": message, "requestId": "req-" + code}, headers)
@@ -154,7 +164,7 @@ class FakeDalus:
                         return self._error(400, "invalid_request", "limit is at most 500")
                     body = {"revision": fake.revision(), "model": {}}
                     overrides = fake.branch_values.get(query["branchId"], {})
-                    items = fake.parts if collections == "parts" else [self._public(dict(v, value=overrides.get(v["id"], v.get("value")))) for v in fake.variables.values()]
+                    items = fake.branch_parts.get(query["branchId"], fake.parts) if collections == "parts" else [self._public(dict(v, value=overrides.get(v["id"], v.get("value")))) for v in fake.variables.values()]
                     offset = int(query.get("offset", 0))
                     size = min(limit, fake.max_page_size)
                     body["model"][collections] = items[offset : offset + size]

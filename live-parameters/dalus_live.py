@@ -15,7 +15,6 @@ Python 3.9+, standard library only.
 """
 
 import argparse
-import copy
 import difflib
 import http.client
 import json
@@ -117,7 +116,10 @@ class Client:
     def _request(self, path, query):
         url = self.base_url + path
         if query:
-            url += "?" + urllib.parse.urlencode({k: v for k, v in query.items() if v is not None})
+            try:
+                url += "?" + urllib.parse.urlencode({k: v for k, v in query.items() if v is not None})
+            except UnicodeEncodeError:
+                raise DalusError("Cannot send %r in a request; Dalus sent an id that is not valid text." % query) from None
         request = urllib.request.Request(url, method="GET")
         request.add_header("Authorization", "Bearer " + self.api_key)
         request.add_header("Accept", "application/json")
@@ -134,7 +136,7 @@ class Client:
                 raw = b""  # the error body was cut short; the status still says what happened
             try:
                 body = json.loads(raw)
-            except ValueError:
+            except (ValueError, RecursionError):
                 body = {"message": raw.decode("utf-8", "replace").replace(self.api_key, "***")[:200]}
             raise ApiError(error.code, body, self.api_key, error.headers.get("Retry-After")) from None
         except (OSError, http.client.HTTPException) as error:
@@ -175,11 +177,11 @@ def _read_within_deadline(response, deadline):
     chunks = []
     while True:
         chunk = response.read1(65536) if hasattr(response, "read1") else response.read(65536)
+        if time.monotonic() > deadline:
+            raise DalusError("Dalus took more than %g seconds to send one response; stopping." % RESPONSE_DEADLINE_SECONDS)
         if not chunk:
             return b"".join(chunks)
         chunks.append(chunk)
-        if time.monotonic() > deadline:
-            raise DalusError("Dalus took more than %g seconds to send one response; stopping." % RESPONSE_DEADLINE_SECONDS)
 
 
 def _javascript_int(text):
@@ -274,14 +276,26 @@ def _show(value):
     return str(value)
 
 
+MAX_VALUE_DEPTH = 32  # arrays inside arrays; deeper than any parameter, shallower than Python's recursion limit
+
+
 def _value(variable):
-    """The variable's value, with Infinity, -Infinity and NaN, which JSON cannot carry, made floats."""
-    value = variable.get("value")
-    status = variable.get("valueStatus")
-    if status in ("nonFinite", "stale"):  # stale takes precedence over nonFinite in the API
-        convert = lambda item: NON_FINITE.get(item, item) if isinstance(item, str) else item
-        return [convert(item) for item in value] if isinstance(value, list) else convert(value)
-    return copy.deepcopy(value)  # a caller changing a list must not change the next lookup
+    """A fresh copy of the variable's value, so a caller changing a list cannot change the next
+    lookup, with Infinity, -Infinity and NaN, which JSON cannot carry, made floats at any depth."""
+    convert = variable.get("valueStatus") in ("nonFinite", "stale")  # stale takes precedence over nonFinite
+
+    def plain(item, depth):
+        if depth > MAX_VALUE_DEPTH:
+            raise DalusError("Dalus sent variable %s with a value nested deeper than %d levels" % (variable["id"], MAX_VALUE_DEPTH))
+        if isinstance(item, list):
+            return [plain(x, depth + 1) for x in item]
+        if isinstance(item, dict):
+            return {k: plain(x, depth + 1) for k, x in item.items()}
+        if convert and isinstance(item, str):
+            return NON_FINITE.get(item, item)
+        return item
+
+    return plain(variable.get("value"), 0)
 
 
 class _Snapshot:
@@ -451,6 +465,11 @@ class Dalus:
         raise NotFound("No variable called %r on this branch.%s" % (name, " Did you mean: %s?" % ", ".join(close) if close else ""))
 
     def _part(self, snapshot, part):
+        if _is_uuid(part):
+            # A UUID names a part by id only: it never falls back to a part labelled with that text.
+            if part in snapshot.parts:
+                return part
+            raise NotFound("No part with id %r on this branch." % part)
         labelled = [p for p in snapshot.parts if snapshot.label(p) == part]
         if part in snapshot.parts:
             if labelled and labelled != [part]:

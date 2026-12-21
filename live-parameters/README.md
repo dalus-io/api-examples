@@ -110,7 +110,9 @@ The same check fits a CI job. Store the key as a secret and the origin and model
     DALUS_API_KEY: ${{ secrets.DALUS_API_KEY }}
 ```
 
-To try it on your own model, give a part the variables it reads, or change the names in `power_budget.py`.
+To try it on your own model, give it parts labelled `Power subsystem` (with `battery_capacity` in watt hour and
+`max_depth_of_discharge` in percentage), `Payload` and `Avionics` (each with `power` in watt) and `Orbit` (with
+`eclipse_duration` in second), or change the names in `power_budget.py`.
 
 ## Tests
 
@@ -118,7 +120,7 @@ To try it on your own model, give a part the variables it reads, or change the n
 python -m unittest discover -s tests -v
 ```
 
-The tests run against [`tests/fake_dalus.py`](tests/fake_dalus.py), a small stand-in for the API. The flow was also
+The tests run against [`tests/fake_live_dalus.py`](tests/fake_dalus.py), a small stand-in for the API. The flow was also
 run against a real Dalus: that run is the demo above.
 
 ## Safety notes

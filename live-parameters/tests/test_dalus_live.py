@@ -11,7 +11,7 @@ sys.path.insert(0, HERE)
 import dalus_live  # noqa: E402
 import power_budget  # noqa: E402
 from dalus_live import Dalus  # noqa: E402
-from fake_dalus import API_KEY, FakeDalus  # noqa: E402
+from fake_live_dalus import API_KEY, FakeDalus  # noqa: E402
 
 
 class FakeTestCase(unittest.TestCase):
@@ -102,10 +102,21 @@ class LookupTests(FakeTestCase):
         p = self.dalus().parameter(id=self.payload_power, part="Payload")
         self.assertEqual((p.value, p.part), (18, "Payload"))
 
-    def test_a_label_that_is_another_parts_id_is_ambiguous(self):
-        self.fake.add_part(self.payload)  # labelled with the Payload part's id
+    def test_a_uuid_names_a_part_by_id_only(self):
+        gone = "22222222-2222-4222-8222-222222222222"
+        self.fake.parts[2]["label"] = gone  # Avionics relabelled with a deleted part's id
+        with self.assertRaises(dalus_live.NotFound):
+            self.dalus().parameter("power", part=gone)
+
+    def test_a_uuid_is_the_part_with_that_id_even_when_another_part_is_labelled_with_it(self):
+        impostor = self.fake.add_part(self.payload)  # labelled with the Payload part's id
+        self.fake.add_variable("power", 1, "watt", None, impostor)
+        self.assertEqual(self.dalus().parameter("power", part=self.payload).value, 18)
+
+    def test_a_non_uuid_id_that_is_another_parts_label_is_ambiguous(self):
+        self.fake.add_part("Payload", part_id="Avionics")
         with self.assertRaises(dalus_live.AmbiguousName):
-            self.dalus().parameter("power", part=self.payload)
+            self.dalus().parameter("power", part="Avionics")
 
     def test_name_and_id_together_are_refused(self):
         with self.assertRaises(ValueError):
@@ -210,6 +221,23 @@ class ValueStatusTests(FakeTestCase):
         with self.assertRaises(dalus_live.DalusError) as caught:
             self.dalus().parameter("power", part="Payload")
         self.assertIn("more than once", str(caught.exception))
+
+    def test_nested_values_are_copies_with_non_finite_converted_at_every_depth(self):
+        self.fake.add_variable("table", [[1, "NaN"], ["Infinity", 2]], None, None, self.power, valueStatus="nonFinite")
+        dalus = self.dalus()
+        table = dalus.parameter("table").value
+        self.assertTrue(math.isnan(table[0][1]))
+        self.assertEqual(table[1][0], math.inf)
+        table[1].append(99)
+        self.assertEqual(len(dalus.parameter("table").value[1]), 2)
+
+    def test_a_value_nested_too_deep_is_an_error(self):
+        deep = 1
+        for _ in range(600):
+            deep = [deep]
+        self.fake.add_variable("deep", deep, None, None, self.power)
+        with self.assertRaises(dalus_live.DalusError):
+            self.dalus().parameter("deep")
 
     def test_an_unknown_status_is_refused(self):
         self.fake.variables[self.capacity]["valueStatus"] = "somethingNew"
@@ -318,8 +346,9 @@ class SnapshotTests(FakeTestCase):
 
     def test_a_model_read_without_the_collection_is_an_error(self):
         self.fake.drop_collection_key = True
-        with self.assertRaises(dalus_live.DalusError):
+        with self.assertRaises(dalus_live.DalusError) as caught:
             self.dalus().parameter("power", part="Payload")
+        self.assertIn("no list of objects", str(caught.exception))
 
     def test_a_variable_without_unit_name_or_prefix_is_an_error(self):
         del self.fake.variables[self.capacity]["prefix"]
@@ -388,6 +417,26 @@ class BranchAndTransportTests(FakeTestCase):
         self.fake.branch_values[release] = {self.payload_power: 12}
         self.assertEqual(self.dalus(branch="release-1").parameter("power", part="Payload").value, 12)
         self.assertEqual(self.dalus().parameter("power", part="Payload").value, 18)
+
+    def test_reads_the_named_branchs_parts(self):
+        release = self.fake.branches[1]["branchId"]
+        renamed = [dict(p, label="Camera") if p["id"] == self.payload else p for p in self.fake.parts]
+        self.fake.branch_parts[release] = renamed
+        self.assertEqual(self.dalus(branch="release-1").parameter("power", part="Camera").value, 18)
+        with self.assertRaises(dalus_live.NotFound):
+            self.dalus().parameter("power", part="Camera")
+
+    def test_a_503_with_deeply_nested_json_is_retried_then_a_dalus_error(self):
+        self.fake.error_body = b"[" * 100000 + b"]" * 100000
+        self.fake.rate_limits = 10
+        with self.assertRaises(dalus_live.ApiError):
+            self.dalus().parameter("power", part="Payload")
+
+    def test_a_branch_id_that_is_not_valid_text_is_a_dalus_error(self):
+        self.fake.branches[0]["branchId"] = "bad\ud800"
+        self.fake.branches[0]["slug"] = "main"
+        with self.assertRaises(dalus_live.DalusError):
+            self.dalus().parameter("power", part="Payload")
 
     def test_an_unknown_id_is_not_matched_to_a_slug_that_spells_it(self):
         spelled = "00000000-0000-4000-8000-000000000000"
@@ -571,8 +620,10 @@ class CliTests(FakeTestCase):
         self.assertIn("9 watt", out)
 
     def test_errors_exit_2_and_never_print_the_key(self):
-        self.fake.echo_key_in_errors = True
-        code, out = self.run_cli("list", DALUS_MODEL="no-such-model")
+        original = dalus_live.Dalus.parameters
+        dalus_live.Dalus.parameters = lambda self: (_ for _ in ()).throw(dalus_live.DalusError("bad " + API_KEY))
+        self.addCleanup(setattr, dalus_live.Dalus, "parameters", original)
+        code, out = self.run_cli("list")
         self.assertEqual(code, 2)
         self.assertNotIn(API_KEY, out)
         self.assertIn("***", out)
@@ -580,10 +631,14 @@ class CliTests(FakeTestCase):
 
 class PowerBudgetTests(FakeTestCase):
     def test_never_prints_the_key(self):
-        self.fake.echo_key_in_errors = True
-        code, out = self.run_budget(DALUS_MODEL="no-such-model")
+        # An error whose text carries the key reaches only the redacting writer.
+        original = power_budget.Dalus.from_env
+        power_budget.Dalus.from_env = classmethod(lambda cls, **kw: (_ for _ in ()).throw(dalus_live.DalusError("bad " + API_KEY)))
+        self.addCleanup(setattr, power_budget.Dalus, "from_env", original)
+        code, out = self.run_budget()
         self.assertEqual(code, 2)
         self.assertNotIn(API_KEY, out)
+        self.assertIn("bad ***", out)
 
     def run_budget(self, **env):
         out = io.StringIO()
