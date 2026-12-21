@@ -187,6 +187,27 @@ class ValueStatusTests(FakeTestCase):
         self.assertEqual((low, three), (-math.inf, 3))
         self.assertTrue(math.isnan(nan))
 
+    def test_a_stale_non_finite_value_arrives_as_a_float(self):
+        self.fake.variables[self.capacity].update(value="Infinity", valueStatus="stale")
+        self.assertEqual(self.dalus().parameter("battery_capacity", allow_stale=True).value, math.inf)
+
+    def test_an_integer_beyond_2_53_is_the_double_dalus_holds(self):
+        self.fake.variables[self.capacity]["value"] = 1152921504606847000  # how JavaScript writes 2**60
+        value = self.dalus().parameter("battery_capacity").value
+        self.assertEqual(value, float(2 ** 60))
+        self.assertIsInstance(value, float)
+
+    def test_a_status_that_is_not_text_is_an_error(self):
+        self.fake.variables[self.capacity]["valueStatus"] = ["stale"]
+        code_out = io.StringIO()
+        self.assertEqual(dalus_live.main(["list"], environ=self.environ(), out=code_out), 2)
+
+    def test_a_variable_sent_twice_is_an_error(self):
+        self.fake.duplicate_variable = self.payload_power
+        with self.assertRaises(dalus_live.DalusError) as caught:
+            self.dalus().parameter("power", part="Payload")
+        self.assertIn("more than once", str(caught.exception))
+
     def test_an_unknown_status_is_refused(self):
         self.fake.variables[self.capacity]["valueStatus"] = "somethingNew"
         with self.assertRaises(dalus_live.DalusError):
@@ -249,18 +270,26 @@ class SnapshotTests(FakeTestCase):
         reads = []
         original = dalus_live.Dalus._collection
 
-        def edit_after_parts(dalus, name):
-            result = original(dalus, name)
-            if name == "parts" and not reads:
-                reads.append(name)
-                self.fake.set_value(self.payload_power, 60)
+        def swap_owners_after_parts(dalus, branch_id, name):
+            result = original(dalus, branch_id, name)
+            reads.append(name)
+            if name == "parts" and reads.count("parts") == 1:
+                # Someone moves the two `power` variables between Payload and Avionics.
+                payload, avionics = self.fake.parts[1], self.fake.parts[2]
+                payload["attributeIds"], avionics["attributeIds"] = avionics["attributeIds"], payload["attributeIds"]
             return result
 
-        dalus_live.Dalus._collection = edit_after_parts
+        dalus_live.Dalus._collection = swap_owners_after_parts
         self.addCleanup(setattr, dalus_live.Dalus, "_collection", original)
         dalus = self.dalus()
-        self.assertEqual(dalus.parameter("power", part="Payload").value, 60)
+        self.assertEqual(dalus.parameter("power", part="Payload").value, 9)  # old parts + new variables would say 18
+        self.assertEqual(reads.count("parts"), 2)
         self.assertEqual(dalus.revision, self.fake.revision())
+
+    def test_three_inconsistent_reads_then_a_good_one(self):
+        self.fake.max_page_size = 2
+        self.fake.edit_after_requests = (1, 5)  # attempts 1-3 each see an edit between pages
+        self.assertEqual(self.dalus().parameter("power", part="Payload").value, 18)
 
     def test_an_edit_between_variables_pages_restarts_the_read(self):
         self.fake.max_page_size = 2
@@ -387,6 +416,31 @@ class BranchAndTransportTests(FakeTestCase):
         Dalus("http://localhost:3000", API_KEY, model="m")
         Dalus("https://eu.app.dalus.io", API_KEY, model="m")
 
+    def test_a_redirect_to_a_malformed_location_is_refused(self):
+        self.fake.redirect_to = "http://[::1"
+        with self.assertRaises(dalus_live.ConfigError):
+            self.dalus().parameter("power", part="Payload")
+
+    def test_a_response_that_never_ends_hits_the_deadline(self):
+        self.fake.drip_seconds = 0.05
+        original = dalus_live.RESPONSE_DEADLINE_SECONDS
+        dalus_live.RESPONSE_DEADLINE_SECONDS = 0.3
+        self.addCleanup(setattr, dalus_live, "RESPONSE_DEADLINE_SECONDS", original)
+        with self.assertRaises(dalus_live.DalusError) as caught:
+            self.dalus().parameter("power", part="Payload")
+        self.assertIn("seconds", str(caught.exception))
+
+    def test_refresh_finds_the_branch_again(self):
+        dalus = self.dalus(branch="release-1")
+        dalus.parameter("power", part="Payload")
+        old = self.fake.branches[1]["branchId"]
+        self.fake.branches[1]["branchId"] = new = "11111111-1111-4111-8111-111111111111"
+        self.fake.branch_values[new] = {self.payload_power: 33}
+        dalus.refresh()
+        self.assertEqual(dalus.branch_id, new)
+        self.assertEqual(dalus.parameter("power", part="Payload").value, 33)
+        self.assertNotEqual(old, new)
+
     def test_a_redirect_is_refused(self):
         self.fake.redirect_to = "http://127.0.0.1:9"
         with self.assertRaises(dalus_live.ConfigError):
@@ -444,7 +498,21 @@ class CliTests(FakeTestCase):
         self.assertEqual(code, 0)
         self.assertNotIn("\x1b", out)
         self.assertNotIn("x\nfake", out)
-        self.assertIn("Evil\\u001b[2Jpart / x fake line = 1", out)
+        self.assertIn("Evil\\u001b[2Jpart / x\\u000afake line = 1", out)
+
+    def test_list_keeps_spaces_so_labels_stay_distinct(self):
+        twin = self.fake.add_part("Power  subsystem")
+        self.fake.add_variable("battery_capacity", 80, "watt hour", None, twin)
+        code, out = self.run_cli("list")
+        self.assertIn("Power  subsystem / battery_capacity = 80 watt hour", out)
+        self.assertIn("Power subsystem / battery_capacity = 120 watt hour", out)
+
+    def test_list_shows_a_shared_variable_under_each_owner(self):
+        self.fake.parts[0]["attributeIds"].append(self.eclipse)
+        code, out = self.run_cli("list", "--search", "orbit")
+        self.assertIn("Orbit / eclipse_duration = 2100 second", out)
+        code, out = self.run_cli("list", "--search", "eclipse")
+        self.assertIn("Power subsystem / eclipse_duration", out)
 
     def test_error_messages_are_escaped_too(self):
         self.fake.add_part("Evil\x1b[2Jpart")

@@ -62,7 +62,8 @@ print("values from Dalus revision", dalus.revision)
   0.12 kWh as if it were 0.12 Wh. Use the unit names `list` prints. Without `unit`, nothing is checked.
 - **Formulas.** A variable computed by a formula reads as its current result. If Dalus could not recalculate it,
   the lookup raises `StaleValue`; pass `allow_stale=True` to take the last value anyway. `Infinity`, `-Infinity`
-  and `NaN` arrive as Python floats.
+  and `NaN` arrive as Python floats. JSON cannot carry them, so the API sends them as text and marks the variable;
+  a text value spelled exactly `NaN` in such a variable cannot be told apart from the number.
 - **One read per run.** The first lookup reads every part and variable of the branch at one revision, and later
   lookups are answered from memory, so all values come from the same state of the model. `dalus.revision` and each
   parameter's `.revision` name that state: log it, and you know which values a run used. A long-running service can call `dalus.refresh()`, or
@@ -125,3 +126,5 @@ run against a real Dalus: that run is the demo above.
 - The key goes only to `https://` origins (plain `http://` only for `localhost`), and redirects are refused, so
   the key never reaches another host. Error messages and the command line output never print it.
 - Names, parts and values are printed with control characters escaped.
+- A response that takes longer than five minutes in total is abandoned, so a server that trickles bytes cannot
+  hold your program.

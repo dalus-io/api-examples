@@ -8,6 +8,7 @@ that changes with every edit, parts that own variables through `attributeIds`, a
 import hashlib
 import json
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import TCPServer
@@ -40,6 +41,8 @@ class FakeDalus:
         self.truncated_errors = 0  # answer this many requests with a 503 whose body is cut short
         self.empty_page_with_next = False  # a broken server: an empty page that still has nextOffset
         self.drop_collection_key = False  # a model read whose model object lacks the collection
+        self.drip_seconds = None  # send a response one byte at a time, this far apart
+        self.duplicate_variable = None  # a variable id sent twice
 
     def add_part(self, label, part_id=None):
         part = {"id": part_id or str(uuid.uuid4()), "label": label, "attributeIds": []}
@@ -61,7 +64,7 @@ class FakeDalus:
         self.version += 1
 
     def revision(self):
-        state = json.dumps({"v": self.variables, "p": self.parts, "n": self.version}, sort_keys=True)
+        state = json.dumps({"v": self.variables, "p": self.parts, "b": self.branch_values, "n": self.version}, sort_keys=True)
         return hashlib.sha256(state.encode()).hexdigest()[:16]
 
     def model_reads(self):
@@ -85,7 +88,16 @@ class FakeDalus:
                 for key, value in (headers or {}).items():
                     self.send_header(key, value)
                 self.end_headers()
-                self.wfile.write(data)
+                if fake.drip_seconds is None:
+                    self.wfile.write(data)
+                    return
+                for i in range(len(data)):
+                    try:
+                        self.wfile.write(data[i : i + 1])
+                        self.wfile.flush()
+                    except OSError:
+                        return
+                    time.sleep(fake.drip_seconds)
 
             def _error(self, status, code, message, headers=None):
                 if fake.echo_key_in_errors:
@@ -150,6 +162,9 @@ class FakeDalus:
                     if fake.empty_page_with_next:
                         body["model"][collections] = []
                         body["nextOffset"] = offset + 1
+                    if fake.duplicate_variable and collections == "variables":
+                        twin = dict(fake.variables[fake.duplicate_variable], name="twin")
+                        body["model"]["variables"] = body["model"]["variables"] + [self._public(twin)]
                     if fake.drop_collection_key:
                         body["model"] = {}
                     self._send(200, body)

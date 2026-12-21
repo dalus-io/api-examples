@@ -34,7 +34,9 @@ PAGE_SIZE = 500  # the largest `limit` the API accepts; fewer pages means fewer 
 MAX_RETRY_AFTER_SECONDS = 60
 MAX_TRANSIENT_RETRIES = 3
 MAX_READ_ATTEMPTS = 4  # the first read and up to 3 restarts
-REQUEST_TIMEOUT_SECONDS = 60
+REQUEST_TIMEOUT_SECONDS = 60  # the longest wait for the next bytes
+RESPONSE_DEADLINE_SECONDS = 300  # the longest a whole response may take, however it trickles in
+MAX_SAFE_INTEGER = 2 ** 53 - 1  # Dalus numbers are JavaScript doubles
 NON_FINITE = {"Infinity": math.inf, "-Infinity": -math.inf, "NaN": math.nan}
 EXIT_OK, EXIT_ERROR = 0, 2
 
@@ -79,12 +81,16 @@ class ApiError(DalusError):
 # ---- HTTP ------------------------------------------------------------------------------
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
+class _NoRedirect(urllib.request.BaseHandler):
     """urllib would follow a redirect and send the key to the new host. The API never redirects,
-    so a redirect means a wrong DALUS_API_URL: stop instead."""
+    so a redirect means a wrong DALUS_API_URL: stop, before urllib even parses the target."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise ConfigError("%s answered with a redirect to %s. Set DALUS_API_URL to the final https origin." % (req.full_url, newurl))
+    def _refuse(self, req, fp, code, msg, headers):
+        fp.close()
+        raise ConfigError("%s answered with a redirect (%d) to %r. Set DALUS_API_URL to the final https origin."
+                          % (req.full_url, code, _clean(headers.get("Location", ""))))
+
+    http_error_301 = http_error_302 = http_error_303 = http_error_307 = http_error_308 = _refuse
 
 
 class Client:
@@ -118,7 +124,7 @@ class Client:
         request.add_header("User-Agent", USER_AGENT)
         try:
             with self.opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-                raw = response.read()
+                raw = _read_within_deadline(response)
         except urllib.error.HTTPError as error:
             try:
                 with error:
@@ -133,7 +139,7 @@ class Client:
         except (OSError, http.client.HTTPException) as error:
             raise DalusError("Could not reach %s: %s" % (self.base_url, error)) from None
         try:
-            body = json.loads(raw.decode("utf-8"))
+            body = json.loads(raw.decode("utf-8"), parse_int=_javascript_int)
         except ValueError as error:
             raise DalusError("Dalus sent a response that is not JSON: %s" % error) from None
         if not isinstance(body, dict):
@@ -160,6 +166,26 @@ class Client:
             offset = _next_offset(page, offset, len(found))
             if offset is None:
                 return items
+
+
+def _read_within_deadline(response):
+    """The whole body, or an error once it has taken RESPONSE_DEADLINE_SECONDS: the socket timeout
+    alone lets a server that sends a byte now and then hold the program forever."""
+    deadline = time.monotonic() + RESPONSE_DEADLINE_SECONDS
+    chunks = []
+    while True:
+        chunk = response.read1(65536) if hasattr(response, "read1") else response.read(65536)
+        if not chunk:
+            return b"".join(chunks)
+        chunks.append(chunk)
+        if time.monotonic() > deadline:
+            raise DalusError("Dalus took more than %g seconds to send one response; stopping." % RESPONSE_DEADLINE_SECONDS)
+
+
+def _javascript_int(text):
+    """Dalus is JavaScript: an integer beyond 2^53 it sends is really a double, so read it as one."""
+    number = int(text)
+    return number if abs(number) <= MAX_SAFE_INTEGER else float(text)
 
 
 def _retry_after(error):
@@ -252,7 +278,7 @@ def _value(variable):
     """The variable's value, with Infinity, -Infinity and NaN, which JSON cannot carry, made floats."""
     value = variable.get("value")
     status = variable.get("valueStatus")
-    if status == "nonFinite":
+    if status in ("nonFinite", "stale"):  # stale takes precedence over nonFinite in the API
         convert = lambda item: NON_FINITE.get(item, item) if isinstance(item, str) else item
         return [convert(item) for item in value] if isinstance(value, list) else convert(value)
     return copy.deepcopy(value)  # a caller changing a list must not change the next lookup
@@ -263,12 +289,19 @@ class _Snapshot:
 
     def __init__(self, revision, parts, variables):
         self.revision = revision
-        for element in parts + variables:
-            if not isinstance(element.get("id"), str):
-                raise DalusError("Dalus sent a part or variable without an id")
+        for kind, elements in (("part", parts), ("variable", variables)):
+            ids = [element.get("id") for element in elements]
+            if not all(isinstance(i, str) for i in ids):
+                raise DalusError("Dalus sent a %s without an id" % kind)
+            if len(set(ids)) != len(ids):
+                raise DalusError("Dalus sent a %s id more than once" % kind)
+        text_or_none = lambda value: value is None or isinstance(value, str)
         for variable in variables:
             if not ("unitName" in variable and "prefix" in variable):
                 raise DalusError("Dalus sent variable %s without unitName and prefix" % variable["id"])
+            fields = (variable.get("name"), variable["unitName"], variable["prefix"], variable.get("valueStatus"))
+            if not all(text_or_none(field) for field in fields):
+                raise DalusError("Dalus sent variable %s with a name, unit, prefix or valueStatus that is not text" % variable["id"])
         self.parts = {p["id"]: p for p in parts}
         self.variables = {v["id"]: v for v in variables}
         self.owners = {}  # variable id -> ids of the parts that own it
@@ -328,20 +361,21 @@ class Dalus:
         return self._snapshot.revision
 
     def refresh(self):
-        """Read the branch again. On failure the previous values stay in place."""
-        snapshot = self._read()
-        self._snapshot, self._loaded_at = snapshot, self.clock()
+        """Find the branch and read it again. On failure the previous values stay in place."""
+        branch_id = resolve_branch(self.client, self.model, self.branch)
+        snapshot = self._read(branch_id)
+        self._branch_id, self._snapshot, self._loaded_at = branch_id, snapshot, self.clock()
 
     def _current(self):
         if self._snapshot is None or (self.max_age is not None and self.clock() - self._loaded_at > self.max_age):
             self.refresh()
         return self._snapshot
 
-    def _collection(self, name):
+    def _collection(self, branch_id, name):
         """Every element of one collection and the revision it was read at, or None if the branch
         changed while its pages were read."""
         items, offset, revision = [], 0, None
-        query = {"branchId": self.branch_id, "collections": name, "limit": PAGE_SIZE}
+        query = {"branchId": branch_id, "collections": name, "limit": PAGE_SIZE}
         while True:
             page = self.client.get(model_path(self.model), dict(query, offset=offset))
             if not (isinstance(page.get("revision"), str) and isinstance(page.get("model"), dict)):
@@ -356,15 +390,20 @@ class Dalus:
             if offset is None:
                 return items, revision
 
-    def _read(self):
+    def _read(self, branch_id):
         for _ in range(MAX_READ_ATTEMPTS):
-            parts, parts_revision = self._collection("parts")
+            parts, parts_revision = self._collection(branch_id, "parts")
             if parts is None:
                 continue
-            variables, revision = self._collection("variables")
+            variables, revision = self._collection(branch_id, "variables")
             if variables is not None and revision == parts_revision:
                 return _Snapshot(revision, parts, variables)
         raise DalusError("The model kept changing while it was being read; try again.")
+
+    def owners(self, parameter):
+        """The labels of every part that owns the parameter, or [None] for a variable in no part."""
+        snapshot = self._current()
+        return [snapshot.label(p) for p in snapshot.owners.get(parameter.id, [])] or [None]
 
     def parameters(self):
         """Every variable of the branch, once each."""
@@ -445,8 +484,8 @@ class Dalus:
 
 
 def _clean(text):
-    """One line of terminal output: whitespace collapsed, control characters escaped."""
-    text = re.sub(r"\s+", " ", str(text))
+    """One line of terminal output: control characters (line breaks included) escaped, spaces kept."""
+    text = str(text)
     return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", lambda m: "\\u%04x" % ord(m.group()), text)
 
 
@@ -490,7 +529,7 @@ def main(argv=None, environ=None, out=None):
             out.write("%s / %s = %s\n" % (_clean(found.part), _clean(found.name), _clean(found.quantity)))
             return EXIT_OK
         out.write("# branch %s, revision %s\n" % (_clean(dalus.branch), dalus.revision))
-        rows = sorted(((_clean(p.part or "(no part)"), _clean(p.name), p.id, p) for p in dalus.parameters()), key=lambda row: row[:3])
+        rows = sorted(((_clean(part or "(no part)"), _clean(p.name), p.id, p) for p in dalus.parameters() for part in dalus.owners(p)), key=lambda row: row[:3])
         term = (args.search or "").lower()
         for part, name, _, found in rows:
             if term in part.lower() or term in name.lower():
