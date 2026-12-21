@@ -762,13 +762,24 @@ class PowerBudgetTests(FakeTestCase):
     def test_the_printed_depth_of_discharge_never_contradicts_the_verdict(self):
         self.fake.set_value(self.capacity, 100)
         self.fake.set_value(self.eclipse, 3600)
-        for payload, limit, verdict, shown in ((21.06, 30.08, "PASS", "30.06%"), (21.04, 30.02, "FAIL", "30.04%")):
+        cases = (
+            (21.06, 30.08, "PASS", "30.06% of 100 Wh (limit 30.08%)"),
+            (21.04, 30.02, "FAIL", "30.04% of 100 Wh (limit 30.02%)"),
+            (21.06, 30.06, "PASS", "30.06% of 100 Wh (limit 30.06%)"),  # exactly at the limit: shown equal
+            (21.00007, 30.00006, "FAIL", "30.00007% of 100 Wh (limit 30.00006%)"),
+        )
+        for payload, limit, verdict, shown in cases:
             with self.subTest(payload=payload, limit=limit):
                 self.fake.set_value(self.payload_power, payload)
                 self.fake.set_value(self.max_dod, limit)
                 code, out = self.run_budget()
                 self.assertIn(verdict, out)
                 self.assertIn("Depth of discharge: %s" % shown, out)
+        # Every exact-limit case from 30.00% to 30.99% shows the two numbers equal.
+        for hundredths in range(100):
+            limit = 30 + hundredths / 100
+            shown = power_budget._side_by_side(limit + 4e-15, limit, 0.0)
+            self.assertEqual(shown[0], shown[1], limit)
 
     def test_exactly_at_the_limit_passes(self):
         # 0.42 W for 30 min on 0.7 Wh is 30% exactly, but 30.000000000000004 in floats.

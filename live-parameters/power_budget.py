@@ -28,14 +28,19 @@ def _points(difference):
     return "%.1f" % difference if abs(difference) >= 0.05 else "%.2g" % difference
 
 
-def _percent(dod, limit, margin):
-    """The depth of discharge with one decimal, or more when one would make it look on the wrong
-    side of the limit (30.1% shown against a 30.08% limit that it is within)."""
-    for digits in range(1, 10):
-        shown = round(dod, digits)
-        if margin == 0 or (shown <= limit) == (margin >= 0) and shown != limit:
-            return "%.*f" % (digits, dod)
-    return "%.10g" % dod
+def _side_by_side(dod, limit, margin):
+    """The depth of discharge and the limit with the same number of decimals: one, or as many as it
+    takes for the printed pair to show the verdict (below the limit on PASS, equal at it, above on
+    FAIL), so rounding never shows 30.1% against a 30.08% limit the budget is within."""
+    want = 0 if margin == 0 else (-1 if margin > 0 else 1)  # sign of shown dod - shown limit
+    written = "%g" % limit  # the limit as an engineer typed it: 30, 30.08
+    first = len(written.split(".")[1]) if "." in written and "e" not in written else 1
+    for digits in range(max(1, first), 13):
+        shown = ["%.*f" % (digits, x) for x in (dod, limit)]
+        a, b = (float(x) for x in shown)
+        if (a > b) - (a < b) == want:
+            return shown
+    return [repr(dod), repr(limit)]
 
 
 def _number(parameter):
@@ -78,7 +83,8 @@ def main(environ=None, out=None):
     margin = max_dod - dod
     if abs(margin) <= TOLERANCE_POINTS:
         margin = 0.0  # float error on a budget exactly at the limit: the verdict and the text both say 0
-    out.write("Depth of discharge: %s%% of %g Wh (limit %g%%)\n" % (_percent(dod, max_dod, margin), capacity, max_dod))
+    shown_dod, shown_limit = _side_by_side(dod, max_dod, margin)
+    out.write("Depth of discharge: %s%% of %g Wh (limit %s%%)\n" % (shown_dod, capacity, shown_limit))
     if margin >= 0:
         out.write("PASS  margin %s points\n" % _points(margin))
         return EXIT_PASS

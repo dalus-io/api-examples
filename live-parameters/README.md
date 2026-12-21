@@ -99,7 +99,7 @@ revision 6f1c…
   Orbit / eclipse_duration                   2100 second
 
 Eclipse: 27 W for 35.0 min = 15.75 Wh
-Depth of discharge: 13.1% of 120 Wh (limit 30%)
+Depth of discharge: 13.1% of 120 Wh (limit 30.0%)
 PASS  margin 16.9 points
 ```
 
