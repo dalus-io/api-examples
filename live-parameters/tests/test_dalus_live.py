@@ -775,11 +775,20 @@ class PowerBudgetTests(FakeTestCase):
                 code, out = self.run_budget()
                 self.assertIn(verdict, out)
                 self.assertIn("Depth of discharge: %s" % shown, out)
+        # A tiny limit at zero margin, and a limit with more than 6 significant digits.
+        self.assertEqual(power_budget._side_by_side(0.0001234569, 0.000123456, 0.0), ["0.000123456", "0.000123456"])
+        self.assertEqual(power_budget._side_by_side(30.00004999, 30.00005, 1e-08), ["30.00004999", "30.00005000"])
         # Every exact-limit case from 30.00% to 30.99% shows the two numbers equal.
         for hundredths in range(100):
             limit = 30 + hundredths / 100
             shown = power_budget._side_by_side(limit + 4e-15, limit, 0.0)
             self.assertEqual(shown[0], shown[1], limit)
+
+    def test_a_non_finite_result_is_an_error(self):
+        self.fake.set_value(self.payload_power, 1e308)
+        self.fake.set_value(self.avionics_power, 1e308)
+        code, out = self.run_budget()
+        self.assertEqual(code, 2, out)
 
     def test_exactly_at_the_limit_passes(self):
         # 0.42 W for 30 min on 0.7 Wh is 30% exactly, but 30.000000000000004 in floats.

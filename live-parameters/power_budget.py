@@ -10,6 +10,7 @@ Environment: DALUS_API_URL, DALUS_API_KEY, DALUS_MODEL, optional DALUS_BRANCH.
 Exit 0 within the limit, 1 over it, 2 on an error.
 """
 
+import decimal
 import math
 import os
 import sys
@@ -29,13 +30,16 @@ def _points(difference):
 
 
 def _side_by_side(dod, limit, margin):
-    """The depth of discharge and the limit with the same number of decimals: one, or as many as it
-    takes for the printed pair to show the verdict (below the limit on PASS, equal at it, above on
-    FAIL), so rounding never shows 30.1% against a 30.08% limit the budget is within."""
-    want = 0 if margin == 0 else (-1 if margin > 0 else 1)  # sign of shown dod - shown limit
-    written = "%g" % limit  # the limit as an engineer typed it: 30, 30.08
-    first = len(written.split(".")[1]) if "." in written and "e" not in written else 1
-    for digits in range(max(1, first), 13):
+    """The depth of discharge and the limit with the same number of decimals, for the printed pair to
+    show the verdict: equal at the limit, below on PASS, above on FAIL. The limit is always printed
+    as Dalus holds it (30.00005 stays 30.00005), with more decimals when the comparison needs them."""
+    exponent = decimal.Decimal(repr(limit)).as_tuple().exponent
+    first = max(1, -exponent) if isinstance(exponent, int) else 1
+    if margin == 0:
+        shown = "%.*f" % (first, limit)
+        return [shown, shown]
+    want = -1 if margin > 0 else 1  # sign of shown dod - shown limit
+    for digits in range(first, first + 17):
         shown = ["%.*f" % (digits, x) for x in (dod, limit)]
         a, b = (float(x) for x in shown)
         if (a > b) - (a < b) == want:
@@ -79,6 +83,9 @@ def main(environ=None, out=None):
     load = payload + avionics
     energy = load * eclipse / SECONDS_PER_HOUR
     dod = 100 * energy / capacity
+    if not math.isfinite(dod):
+        out.write("error: the inputs from Dalus give a depth of discharge of %r; check them.\n" % dod)
+        return EXIT_ERROR
     out.write("\nEclipse: %g W for %.1f min = %.2f Wh\n" % (load, eclipse / 60, energy))
     margin = max_dod - dod
     if abs(margin) <= TOLERANCE_POINTS:
