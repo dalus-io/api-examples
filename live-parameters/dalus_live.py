@@ -70,11 +70,12 @@ class ApiError(DalusError):
         self.status = status
         self.retry_after = retry_after
         self.body = body if isinstance(body, dict) else {}
-        self.code = self.body.get("code", "http_%d" % status)
-        message = str(self.body.get("message") or self.body.get("error") or "")
+        text_field = lambda key: self.body.get(key) if isinstance(self.body.get(key), str) else None
+        self.code = text_field("code") or "http_%d" % status
+        message = text_field("message") or text_field("error") or ""
         text = "%d %s: %s" % (status, self.code, message)
-        if self.body.get("requestId"):
-            text += " (requestId %s)" % self.body["requestId"]
+        if text_field("requestId"):
+            text += " (requestId %s)" % text_field("requestId")
         super().__init__(text.replace(secret, "***") if secret else text)
 
 
@@ -233,7 +234,8 @@ def _next_offset(page, offset, count):
     next_offset = page.get("nextOffset")
     if next_offset is None:
         return None
-    if not isinstance(next_offset, int) or isinstance(next_offset, bool) or next_offset <= offset or count == 0:
+    # Dalus sends exactly offset + count: anything else would skip elements or loop.
+    if not isinstance(next_offset, int) or isinstance(next_offset, bool) or count == 0 or next_offset != offset + count:
         raise DalusError("Dalus returned nextOffset %r after %d elements at offset %d; stopping instead of looping." % (next_offset, count, offset))
     return next_offset
 

@@ -378,6 +378,21 @@ class SnapshotTests(FakeTestCase):
         self.assertEqual(dalus.revision, self.fake.revision())
         self.assertEqual(len(self.fake.model_reads()), (2 + 3) * 2)
 
+    def test_a_next_offset_that_skips_elements_is_an_error(self):
+        self.fake.max_page_size = 1
+        self.fake.skip_on_next_offset = 1
+        with self.assertRaises(dalus_live.DalusError) as caught:
+            self.dalus().parameter("power", part="Payload")
+        self.assertIn("stopping instead of looping", str(caught.exception))
+
+    def test_an_error_whose_fields_are_not_text_is_still_an_api_error(self):
+        # A 503 whose code is a number and whose message is nested too deep to print.
+        self.fake.error_body = b'{"code": 5, "message": ' + b"[" * 100000 + b"]" * 100000 + b"}"
+        self.fake.unavailable = 10
+        with self.assertRaises(dalus_live.ApiError) as caught:
+            self.dalus().parameter("power", part="Payload")
+        self.assertEqual(caught.exception.code, "http_503")
+
     def test_an_empty_page_with_a_next_offset_is_an_error_not_a_loop(self):
         self.fake.empty_page_with_next = True
         with self.assertRaises(dalus_live.DalusError) as caught:

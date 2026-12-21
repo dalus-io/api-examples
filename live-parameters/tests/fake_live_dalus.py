@@ -34,6 +34,7 @@ class FakeDalus:
         self.edit_after_requests = None  # (n, times): an edit lands after the n-th model read, `times` times
         self.rate_limits = 0  # answer this many requests with 429
         self.unavailable = 0  # answer this many requests with 503
+        self.skip_on_next_offset = 0  # a broken server: nextOffset jumps past this many elements
         self.edit_action = None  # what a scheduled edit changes, beyond the revision
         self.redirect_to = None
         self.echo_key_in_errors = False  # a broken gateway that quotes the Authorization header back
@@ -175,6 +176,8 @@ class FakeDalus:
                     body["model"][collections] = items[offset : offset + size]
                     if offset + size < len(items):
                         body["nextOffset"] = offset if fake.stuck_next_offset else offset + size
+                    if "nextOffset" in body:
+                        body["nextOffset"] += fake.skip_on_next_offset
                     if fake.empty_page_with_next:
                         body["model"][collections] = []
                         body["nextOffset"] = offset + 1
