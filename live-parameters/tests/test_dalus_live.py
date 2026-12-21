@@ -267,13 +267,17 @@ class ValueStatusTests(FakeTestCase):
         table[1].append(99)
         self.assertEqual(len(dalus.parameter("table").value[1]), 2)
 
-    def test_a_value_nested_too_deep_is_an_error(self):
-        deep = 1
-        for _ in range(600):
-            deep = [deep]
-        self.fake.add_variable("deep", deep, None, None, self.power)
-        with self.assertRaises(dalus_live.DalusError):
-            self.dalus().parameter("deep")
+    def test_a_value_nested_too_deep_is_refused_and_the_rest_stays_readable(self):
+        for levels in (33, 61, 600):
+            with self.subTest(levels=levels):
+                deep = 1
+                for _ in range(levels):
+                    deep = [deep]
+                self.fake.add_variable("deep%d" % levels, deep, None, None, self.power)
+                dalus = self.dalus()
+                with self.assertRaisesRegex(dalus_live.DalusError, "value nested deeper than 32"):
+                    dalus.parameter("deep%d" % levels)
+                self.assertEqual(dalus.parameter("power", part="Payload").value, 18)
 
     def test_an_unknown_status_is_refused(self):
         self.fake.variables[self.capacity]["valueStatus"] = "somethingNew"

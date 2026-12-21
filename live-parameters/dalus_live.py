@@ -213,13 +213,22 @@ MAX_JSON_DEPTH = 64  # far deeper than any Dalus response; deep enough nesting b
 
 def _check_depth(body):
     """Refuse a response nested deeper than MAX_JSON_DEPTH once, where it arrives, instead of letting
-    a field printed or copied later raise RecursionError. Iterative, so it cannot recurse itself."""
+    a field printed or copied later raise RecursionError. Iterative, so it cannot recurse itself.
+    A variable's value is left out: _value refuses a deep one at lookup, so one odd variable does not
+    make the rest of the branch unreadable."""
+    model = body.get("model")
+    variables = model.get("variables") if isinstance(model, dict) else None
+    variable_objects = {id(v) for v in variables if isinstance(v, dict)} if isinstance(variables, list) else set()
     stack = [(body, 1)]
     while stack:
         item, depth = stack.pop()
         if depth > MAX_JSON_DEPTH:
             raise DalusError("Dalus sent a response nested deeper than %d levels" % MAX_JSON_DEPTH)
-        children = item.values() if isinstance(item, dict) else item if isinstance(item, list) else ()
+        if isinstance(item, dict):
+            skip_value = id(item) in variable_objects
+            children = [x for k, x in item.items() if not (skip_value and k == "value")]
+        else:
+            children = item if isinstance(item, list) else ()
         stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list)))
 
 
