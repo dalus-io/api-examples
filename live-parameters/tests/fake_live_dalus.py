@@ -34,6 +34,7 @@ class FakeDalus:
         self.edit_after_requests = None  # (n, times): an edit lands after the n-th model read, `times` times
         self.rate_limits = 0  # answer this many requests with 429
         self.unavailable = 0  # answer this many requests with 503
+        self.edit_action = None  # what a scheduled edit changes, beyond the revision
         self.redirect_to = None
         self.echo_key_in_errors = False  # a broken gateway that quotes the Authorization header back
         self.stuck_next_offset = False
@@ -182,11 +183,14 @@ class FakeDalus:
                         body["model"]["variables"] = body["model"]["variables"] + [self._public(twin)]
                     if fake.drop_collection_key:
                         body["model"] = {}
-                    # The edit lands before the answer goes out, so the client's next read always sees it.
+                    # The edit lands after this read was answered from the old state but before the answer
+                    # goes out, so the client's next read always sees it.
                     if fake.edit_after_requests is not None:
                         n, times = fake.edit_after_requests
                         if len(fake.model_reads()) >= n and times > 0:
                             fake.version += 1
+                            if fake.edit_action:
+                                fake.edit_action()
                             fake.edit_after_requests = (len(fake.model_reads()) + 1, times - 1)
                     return self._send(200, body)
                 self._error(404, "not_found", "Not found")

@@ -68,7 +68,9 @@ print("values from Dalus revision", dalus.revision)
 - **One read per run.** The first lookup reads every part and variable of the branch at one revision, and later
   lookups are answered from memory, so all values come from the same state of the model. `dalus.revision` and each
   parameter's `.revision` name that state: log it, and you know which values a run used. A long-running service can call `dalus.refresh()`, or
-  pass `max_age=300` to re-read when the values are older than five minutes. A failed refresh keeps the values it
+  pass `max_age=300` to re-read when the values are older than five minutes. A re-read can fall between two
+  lookups, so read the values a calculation needs together right after a `refresh()`, or check that their
+  `.revision` is the same. A failed refresh keeps the values it
   had and raises.
 - **Errors.** Everything the module raises about Dalus or its answers is a `DalusError`: `NotFound`,
   `AmbiguousName`, `UnitMismatch`, `StaleValue`, `ApiError` (with `.status` and `.code`) and `ConfigError`. A call

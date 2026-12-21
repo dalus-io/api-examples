@@ -101,6 +101,9 @@ class Client:
         if not re.fullmatch(r"[\x21-\x7e]+", api_key):
             raise ConfigError("DALUS_API_KEY contains spaces, line breaks or other characters a key cannot have. Copy it again.")
         loopback = bool(re.fullmatch(r"http://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?/?", base_url))
+        if not re.fullmatch(r"[\x21-\x7e]+", base_url):
+            raise ConfigError("DALUS_API_URL contains spaces or characters outside ASCII; copy it again "
+                              "(write an internationalised host name in its xn-- form).")
         if not base_url.startswith("https://") and not loopback:
             raise ConfigError("DALUS_API_URL must start with https:// (plain http only for localhost), so the key is never sent in clear text.")
         try:
@@ -325,8 +328,10 @@ class _Snapshot:
         self.variables = {v["id"]: v for v in variables}
         self.owners = {}  # variable id -> ids of the parts that own it
         for part in self.parts.values():
-            attribute_ids = part.get("attributeIds") if isinstance(part.get("attributeIds"), list) else []
-            for var_id in dict.fromkeys(a for a in attribute_ids if isinstance(a, str)):
+            attribute_ids = part.get("attributeIds", [])
+            if not isinstance(attribute_ids, list) or not all(isinstance(a, str) for a in attribute_ids):
+                raise DalusError("Dalus sent part %s with attributeIds that are not a list of ids" % part["id"])
+            for var_id in dict.fromkeys(attribute_ids):
                 if var_id in self.variables:
                     self.owners.setdefault(var_id, []).append(part["id"])
 
@@ -516,7 +521,11 @@ class _Redacting:
         self.out, self.secret = out, secret
 
     def write(self, text):
-        return self.out.write(text.replace(self.secret, "***") if self.secret else text)
+        text = text.replace(self.secret, "***") if self.secret else text
+        encoding = getattr(self.out, "encoding", None)
+        if encoding:  # a console that cannot show a character gets an escape instead of a crash
+            text = text.encode(encoding, "backslashreplace").decode(encoding)
+        return self.out.write(text)
 
 
 def main(argv=None, environ=None, out=None):

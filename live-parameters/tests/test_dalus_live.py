@@ -102,6 +102,11 @@ class LookupTests(FakeTestCase):
         p = self.dalus().parameter(id=self.payload_power, part="Payload")
         self.assertEqual((p.value, p.part), (18, "Payload"))
 
+    def test_attribute_ids_that_are_not_ids_are_an_error(self):
+        self.fake.parts[1]["attributeIds"] = [{"id": self.payload_power}]
+        with self.assertRaises(dalus_live.DalusError):
+            self.dalus().parameter("power", part="Payload")
+
     def test_a_part_is_found_by_its_label_only_not_by_another_field(self):
         self.fake.parts[1]["label"] = "Camera"  # Payload renamed
         self.fake.parts[2].update(label="", name="Payload")  # Avionics with no label but a name
@@ -109,7 +114,7 @@ class LookupTests(FakeTestCase):
             self.dalus().parameter("power", part="Payload")
 
     def test_a_malformed_origin_is_a_config_error(self):
-        for url in ("https://[::1", "https://", "https://:443"):
+        for url in ("https://[::1", "https://", "https://:443", "https://eu.app.dalus.io\u200b", "https://模型.example"):
             with self.subTest(url=url), self.assertRaises(dalus_live.ConfigError):
                 Dalus(url, API_KEY, model="m")
 
@@ -362,10 +367,13 @@ class SnapshotTests(FakeTestCase):
 
     def test_an_edit_between_variables_pages_restarts_the_read(self):
         self.fake.max_page_size = 2
-        self.fake.edit_after_requests = (4, 1)  # parts: 2 pages, then variables page 2 of 3 sees an edit
+        # Parts take 2 pages; variables page 2 (read 4) carries Payload's 18 W; the edit to 60 W lands after it.
+        self.fake.edit_after_requests = (4, 1)
+        self.fake.edit_action = lambda: self.fake.variables[self.payload_power].update(value=60)
         dalus = self.dalus()
-        self.assertEqual(dalus.parameter("power", part="Payload").value, 18)
+        self.assertEqual(dalus.parameter("power", part="Payload").value, 60)
         self.assertEqual(dalus.revision, self.fake.revision())
+        self.assertEqual(len(self.fake.model_reads()), (2 + 3) * 2)
 
     def test_an_empty_page_with_a_next_offset_is_an_error_not_a_loop(self):
         self.fake.empty_page_with_next = True
@@ -612,6 +620,15 @@ class CliTests(FakeTestCase):
         self.assertEqual(code, 0)
         self.assertIn("bad\\ud800name", out)
         out.encode("utf-8")
+
+    def test_a_console_that_cannot_show_a_character_gets_an_escape(self):
+        self.fake.add_variable("\u0394T", 5, "kelvin", None, self.power)
+        raw = io.BytesIO()
+        stream = io.TextIOWrapper(raw, encoding="cp1252")
+        code = dalus_live.main(["list"], environ=self.environ(), out=stream)
+        stream.flush()
+        self.assertEqual(code, 0)
+        self.assertIn(b"\\u0394T = 5 kelvin", raw.getvalue())
 
     def test_list_keeps_spaces_so_labels_stay_distinct(self):
         twin = self.fake.add_part("Power  subsystem")
