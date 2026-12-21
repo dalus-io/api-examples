@@ -22,7 +22,10 @@ TOLERANCE_POINTS = 1e-9  # 30% computed as 30.000000000000004 is still 30%
 
 
 def _points(difference):
-    """One decimal, or two significant digits when that would round a real difference to 0.0."""
+    """One decimal, or two significant digits when that would round a real difference to 0.0.
+    A difference within the float tolerance is 0."""
+    if abs(difference) <= TOLERANCE_POINTS:
+        return "0.0"
     return "%.1f" % difference if abs(difference) >= 0.05 else "%.2g" % difference
 
 

@@ -751,6 +751,7 @@ class PowerBudgetTests(FakeTestCase):
         self.fake.set_value(self.eclipse, 1800)
         code, out = self.run_budget()
         self.assertEqual(code, 0, out)
+        self.assertIn("PASS  margin 0.0 points", out)
 
     def test_a_unit_change_in_dalus_stops_the_run(self):
         self.fake.variables[self.eclipse].update(value=35, unitName="minute")
