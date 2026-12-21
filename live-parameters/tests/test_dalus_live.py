@@ -103,8 +103,8 @@ class LookupTests(FakeTestCase):
         self.assertEqual((p.value, p.part), (18, "Payload"))
 
     def test_attribute_ids_that_are_not_ids_are_an_error(self):
-        self.fake.parts[1]["attributeIds"] = [{"id": self.payload_power}]
-        with self.assertRaises(dalus_live.DalusError):
+        self.fake.parts[1]["attributeIds"] = [self.payload_power, {"id": "bad"}]
+        with self.assertRaisesRegex(dalus_live.DalusError, "attributeIds"):
             self.dalus().parameter("power", part="Payload")
 
     def test_a_part_is_found_by_its_label_only_not_by_another_field(self):
@@ -114,7 +114,9 @@ class LookupTests(FakeTestCase):
             self.dalus().parameter("power", part="Payload")
 
     def test_a_malformed_origin_is_a_config_error(self):
-        for url in ("https://[::1", "https://", "https://:443", "https://eu.app.dalus.io\u200b", "https://模型.example"):
+        for url in ("https://[::1", "https://", "https://:443", "https://eu.app.dalus.io\u200b", "https://模型.example",
+                    "https://eu.app.dalus.io%E2%80%8B", "https://app..dalus.io", "https://-x.dalus.io", "https://x.io:0",
+                    "https://x.io:99999", "https://x.io/api", "https://[zz::1]", "https://user@x.io", "https://x.io?a"):
             with self.subTest(url=url), self.assertRaises(dalus_live.ConfigError):
                 Dalus(url, API_KEY, model="m")
 
@@ -512,6 +514,17 @@ class BranchAndTransportTests(FakeTestCase):
         with self.assertRaises(dalus_live.ApiError) as caught:
             Dalus(self.fake.url, "dal_wrong", model=self.fake.model_id).parameter("power", part="Payload")
         self.assertEqual(caught.exception.status, 401)
+
+    def test_valid_origins_are_accepted(self):
+        for url in ("https://eu.app.dalus.io", "https://eu.app.dalus.io/", "https://xn--fsqu00a.example:8443",
+                    "https://10.0.0.5", "https://[2001:db8::1]:443", "http://127.0.0.1:3011", "http://[::1]"):
+            with self.subTest(url=url):
+                Dalus(url, API_KEY, model="m")
+
+    def test_a_model_id_that_is_not_an_id_is_a_config_error(self):
+        for model in ("model\udcff", "two words", "x\n"):
+            with self.subTest(model=model), self.assertRaises(dalus_live.ConfigError):
+                Dalus(self.fake.url, API_KEY, model=model)
 
     def test_plain_http_is_refused_except_for_loopback(self):
         with self.assertRaises(dalus_live.ConfigError):

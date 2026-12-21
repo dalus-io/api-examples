@@ -17,6 +17,7 @@ Python 3.9+, standard library only.
 import argparse
 import difflib
 import http.client
+import ipaddress
 import json
 import math
 import os
@@ -92,6 +93,24 @@ class _NoRedirect(urllib.request.BaseHandler):
     http_error_301 = http_error_302 = http_error_303 = http_error_307 = http_error_308 = _refuse
 
 
+_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_ORIGIN = re.compile(r"https?://(?P<host>(?:%s\.)*%s|\[(?P<ipv6>[0-9A-Fa-f:.]+)\])(?::(?P<port>[0-9]{1,5}))?/?" % (_LABEL, _LABEL))
+
+
+def _is_origin(url):
+    """Only scheme://host[:port]: anything else (an empty label, a percent-escape, a path, a stray
+    character) would make urllib or the TLS layer fail later with an error that is not a DalusError."""
+    match = _ORIGIN.fullmatch(url)
+    if not match:
+        return False
+    if match.group("ipv6"):
+        try:
+            ipaddress.IPv6Address(match.group("ipv6"))
+        except ValueError:
+            return False
+    return match.group("port") is None or 0 < int(match.group("port")) <= 65535
+
+
 class Client:
     """GET requests to the public API with a bearer key."""
 
@@ -101,16 +120,11 @@ class Client:
         if not re.fullmatch(r"[\x21-\x7e]+", api_key):
             raise ConfigError("DALUS_API_KEY contains spaces, line breaks or other characters a key cannot have. Copy it again.")
         loopback = bool(re.fullmatch(r"http://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?/?", base_url))
-        if not re.fullmatch(r"[\x21-\x7e]+", base_url):
-            raise ConfigError("DALUS_API_URL contains spaces or characters outside ASCII; copy it again "
-                              "(write an internationalised host name in its xn-- form).")
         if not base_url.startswith("https://") and not loopback:
             raise ConfigError("DALUS_API_URL must start with https:// (plain http only for localhost), so the key is never sent in clear text.")
-        try:
-            if not urllib.parse.urlsplit(base_url).hostname:
-                raise ValueError("no host")
-        except ValueError as error:
-            raise ConfigError("DALUS_API_URL %r is not a valid origin (%s)." % (base_url, error)) from None
+        if not _is_origin(base_url):
+            raise ConfigError("DALUS_API_URL %r is not an origin such as https://eu.app.dalus.io: a host name (internationalised "
+                              "names in their xn-- form) or IP address, an optional port, and nothing else." % _clean(base_url))
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.sleep = sleep or time.sleep
@@ -356,6 +370,8 @@ class Dalus:
     def __init__(self, url, api_key, model, branch="main", max_age=None, clock=time.monotonic, sleep=None):
         if not model:
             raise ConfigError("Name the model: pass model=, or set DALUS_MODEL to its id (python dalus_live.py models).")
+        if not re.fullmatch(r"[\x21-\x7e]+", model):
+            raise ConfigError("DALUS_MODEL must be a model id (python dalus_live.py models); it has spaces or other characters an id cannot have.")
         self.client = Client(url, api_key, sleep)
         self.model = model
         self.branch = branch or "main"

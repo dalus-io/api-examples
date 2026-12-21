@@ -183,8 +183,10 @@ class FakeDalus:
                         body["model"]["variables"] = body["model"]["variables"] + [self._public(twin)]
                     if fake.drop_collection_key:
                         body["model"] = {}
-                    # The edit lands after this read was answered from the old state but before the answer
-                    # goes out, so the client's next read always sees it.
+                    # The edit lands after this read was answered from the old state (serialised first, so
+                    # an edit in place cannot leak into it) but before the answer goes out, so the client's
+                    # next read always sees it.
+                    body = json.loads(json.dumps(body))
                     if fake.edit_after_requests is not None:
                         n, times = fake.edit_after_requests
                         if len(fake.model_reads()) >= n and times > 0:
