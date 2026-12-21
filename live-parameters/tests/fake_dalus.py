@@ -36,6 +36,10 @@ class FakeDalus:
         self.echo_key_in_errors = False  # a broken gateway that quotes the Authorization header back
         self.stuck_next_offset = False
         self.omit_revision = False
+        self.branch_values = {}  # branchId -> {variable id: value} that differs from main
+        self.truncated_errors = 0  # answer this many requests with a 503 whose body is cut short
+        self.empty_page_with_next = False  # a broken server: an empty page that still has nextOffset
+        self.drop_collection_key = False  # a model read whose model object lacks the collection
 
     def add_part(self, label, part_id=None):
         part = {"id": part_id or str(uuid.uuid4()), "label": label, "attributeIds": []}
@@ -98,6 +102,16 @@ class FakeDalus:
                     return
                 if self.headers.get("Authorization") != "Bearer " + API_KEY:
                     return self._error(401, "unauthorized", "Invalid API key")
+                if fake.truncated_errors > 0:
+                    fake.truncated_errors -= 1
+                    self.send_response(503)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", "500")
+                    self.end_headers()
+                    self.wfile.write(b'{"code": "unav')
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
                 if fake.rate_limits > 0:
                     fake.rate_limits -= 1
                     return self._error(429, "rate_limited", "API rate limit exceeded", {"Retry-After": "0"})
@@ -126,12 +140,18 @@ class FakeDalus:
                     if limit > 500:
                         return self._error(400, "invalid_request", "limit is at most 500")
                     body = {"revision": fake.revision(), "model": {}}
-                    items = fake.parts if collections == "parts" else [self._public(v) for v in fake.variables.values()]
+                    overrides = fake.branch_values.get(query["branchId"], {})
+                    items = fake.parts if collections == "parts" else [self._public(dict(v, value=overrides.get(v["id"], v.get("value")))) for v in fake.variables.values()]
                     offset = int(query.get("offset", 0))
                     size = min(limit, fake.max_page_size)
                     body["model"][collections] = items[offset : offset + size]
                     if offset + size < len(items):
                         body["nextOffset"] = offset if fake.stuck_next_offset else offset + size
+                    if fake.empty_page_with_next:
+                        body["model"][collections] = []
+                        body["nextOffset"] = offset + 1
+                    if fake.drop_collection_key:
+                        body["model"] = {}
                     self._send(200, body)
                     if fake.edit_after_requests is not None:
                         n, times = fake.edit_after_requests

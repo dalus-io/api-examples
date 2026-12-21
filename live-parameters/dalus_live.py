@@ -15,6 +15,7 @@ Python 3.9+, standard library only.
 """
 
 import argparse
+import copy
 import difflib
 import http.client
 import json
@@ -32,7 +33,7 @@ USER_AGENT = "dalus-live-parameters-example/1.0"
 PAGE_SIZE = 500  # the largest `limit` the API accepts; fewer pages means fewer reads of the model
 MAX_RETRY_AFTER_SECONDS = 60
 MAX_TRANSIENT_RETRIES = 3
-MAX_READ_RESTARTS = 3
+MAX_READ_ATTEMPTS = 4  # the first read and up to 3 restarts
 REQUEST_TIMEOUT_SECONDS = 60
 NON_FINITE = {"Infinity": math.inf, "-Infinity": -math.inf, "NaN": math.nan}
 EXIT_OK, EXIT_ERROR = 0, 2
@@ -119,8 +120,11 @@ class Client:
             with self.opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
                 raw = response.read()
         except urllib.error.HTTPError as error:
-            with error:
-                raw = error.read()
+            try:
+                with error:
+                    raw = error.read()
+            except (OSError, http.client.HTTPException):
+                raw = b""  # the error body was cut short; the status still says what happened
             try:
                 body = json.loads(raw)
             except ValueError:
@@ -151,8 +155,9 @@ class Client:
         items, offset = [], 0
         while True:
             page = self.get(path, dict(query, offset=offset))
-            items.extend(_list(page, key))
-            offset = _next_offset(page, offset)
+            found = _list(page, key)
+            items.extend(found)
+            offset = _next_offset(page, offset, len(found))
             if offset is None:
                 return items
 
@@ -166,18 +171,20 @@ def _retry_after(error):
 
 
 def _list(container, key):
-    items = container.get(key, [])
+    items = container.get(key)
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
-        raise DalusError("Dalus sent %r that is not a list of objects" % key)
+        raise DalusError("Dalus sent no list of objects under %r" % key)
     return items
 
 
-def _next_offset(page, offset):
+def _next_offset(page, offset, count):
+    """Where the next page starts, or None. A page that names a next page holds at least one
+    element and moves forward; anything else would loop forever."""
     next_offset = page.get("nextOffset")
     if next_offset is None:
         return None
-    if not isinstance(next_offset, int) or isinstance(next_offset, bool) or next_offset <= offset:
-        raise DalusError("Dalus returned nextOffset %r after offset %d; stopping instead of looping." % (next_offset, offset))
+    if not isinstance(next_offset, int) or isinstance(next_offset, bool) or next_offset <= offset or count == 0:
+        raise DalusError("Dalus returned nextOffset %r after %d elements at offset %d; stopping instead of looping." % (next_offset, count, offset))
     return next_offset
 
 
@@ -196,7 +203,7 @@ def resolve_branch(client, model_id, branch):
     """A branchId or a branch slug such as `main`. An id never falls back to a slug that equals it."""
     branches = client.pages(model_path(model_id) + "/branches", {}, "branches")
     by_id = {b["branchId"] for b in branches if isinstance(b.get("branchId"), str) and b["branchId"].lower() == branch.lower()}
-    by_slug = {b.get("branchId") for b in branches if b.get("slug") == branch}
+    by_slug = {b["branchId"] for b in branches if b.get("slug") == branch and isinstance(b.get("branchId"), str)}
     if len(by_id | by_slug) > 1:
         raise ConfigError("%r is one branch's id and another branch's slug; use the other value" % branch)
     if _is_uuid(branch):
@@ -217,11 +224,11 @@ ANY = object()  # parameter(unit=ANY): do not check the unit
 class Parameter:
     """One variable of the model as it was when the branch was read."""
 
-    __slots__ = ("id", "name", "part", "value", "unit", "prefix", "status")
+    __slots__ = ("id", "name", "part", "value", "unit", "prefix", "status", "revision")
 
-    def __init__(self, id, name, part, value, unit, prefix, status):
+    def __init__(self, id, name, part, value, unit, prefix, status, revision):
         self.id, self.name, self.part, self.value = id, name, part, value
-        self.unit, self.prefix, self.status = unit, prefix, status
+        self.unit, self.prefix, self.status, self.revision = unit, prefix, status, revision
 
     @property
     def quantity(self):
@@ -248,7 +255,7 @@ def _value(variable):
     if status == "nonFinite":
         convert = lambda item: NON_FINITE.get(item, item) if isinstance(item, str) else item
         return [convert(item) for item in value] if isinstance(value, list) else convert(value)
-    return value
+    return copy.deepcopy(value)  # a caller changing a list must not change the next lookup
 
 
 class _Snapshot:
@@ -256,12 +263,18 @@ class _Snapshot:
 
     def __init__(self, revision, parts, variables):
         self.revision = revision
-        self.parts = {p["id"]: p for p in parts if isinstance(p.get("id"), str)}
-        self.variables = {v["id"]: v for v in variables if isinstance(v.get("id"), str)}
+        for element in parts + variables:
+            if not isinstance(element.get("id"), str):
+                raise DalusError("Dalus sent a part or variable without an id")
+        for variable in variables:
+            if not ("unitName" in variable and "prefix" in variable):
+                raise DalusError("Dalus sent variable %s without unitName and prefix" % variable["id"])
+        self.parts = {p["id"]: p for p in parts}
+        self.variables = {v["id"]: v for v in variables}
         self.owners = {}  # variable id -> ids of the parts that own it
         for part in self.parts.values():
             attribute_ids = part.get("attributeIds") if isinstance(part.get("attributeIds"), list) else []
-            for var_id in dict.fromkeys(attribute_ids):
+            for var_id in dict.fromkeys(a for a in attribute_ids if isinstance(a, str)):
                 if var_id in self.variables:
                     self.owners.setdefault(var_id, []).append(part["id"])
 
@@ -308,8 +321,11 @@ class Dalus:
 
     @property
     def revision(self):
-        """The revision of the branch the current values come from; log it to know what a run used."""
-        return self._current().revision
+        """The revision the values come from; log it to know what a run used. Reading it never
+        re-reads the branch (each Parameter also carries the revision it was read at)."""
+        if self._snapshot is None:
+            self.refresh()
+        return self._snapshot.revision
 
     def refresh(self):
         """Read the branch again. On failure the previous values stay in place."""
@@ -334,13 +350,14 @@ class Dalus:
                 revision = page["revision"]
             elif page["revision"] != revision:
                 return None, None
-            items.extend(_list(page["model"], name))
-            offset = _next_offset(page, offset)
+            found = _list(page["model"], name)
+            items.extend(found)
+            offset = _next_offset(page, offset, len(found))
             if offset is None:
                 return items, revision
 
     def _read(self):
-        for _ in range(MAX_READ_RESTARTS):
+        for _ in range(MAX_READ_ATTEMPTS):
             parts, parts_revision = self._collection("parts")
             if parts is None:
                 continue
@@ -367,6 +384,10 @@ class Dalus:
             if id not in snapshot.variables:
                 raise NotFound("No variable with id %r on this branch." % id)
             part_id = (snapshot.owners.get(id) or [None])[0]
+            if part is not None:
+                part_id = self._part(snapshot, part)
+                if part_id not in snapshot.owners.get(id, []):
+                    raise NotFound("%s is not owned by part %r." % (snapshot.describe(id), part))
         else:
             id, part_id = self._find(snapshot, name, part)
         found = self._parameter(snapshot, id, part_id, allow_stale=allow_stale)
@@ -396,9 +417,11 @@ class Dalus:
         raise NotFound("No variable called %r on this branch.%s" % (name, " Did you mean: %s?" % ", ".join(close) if close else ""))
 
     def _part(self, snapshot, part):
-        if part in snapshot.parts:
-            return part
         labelled = [p for p in snapshot.parts if snapshot.label(p) == part]
+        if part in snapshot.parts:
+            if labelled and labelled != [part]:
+                raise AmbiguousName("%r is one part's id and another part's label; pass the other part's id." % part)
+            return part
         if len(labelled) > 1:
             raise AmbiguousName("%d parts are labelled %r; pass one of their ids as part=: %s." % (len(labelled), part, ", ".join(labelled)))
         if not labelled:
@@ -415,7 +438,7 @@ class Dalus:
         if status == "stale" and not (allow_stale or listing):
             raise StaleValue("Dalus could not recalculate %s, so its value may be out of date. Fix the formula in Dalus, or pass allow_stale=True." % snapshot.describe(var_id))
         return Parameter(var_id, variable.get("name"), snapshot.label(part_id) if part_id else None, _value(variable),
-                         variable.get("unitName"), variable.get("prefix"), status)
+                         variable.get("unitName"), variable.get("prefix"), status, snapshot.revision)
 
 
 # ---- command line ----------------------------------------------------------------------
@@ -467,15 +490,15 @@ def main(argv=None, environ=None, out=None):
             out.write("%s / %s = %s\n" % (_clean(found.part), _clean(found.name), _clean(found.quantity)))
             return EXIT_OK
         out.write("# branch %s, revision %s\n" % (_clean(dalus.branch), dalus.revision))
-        rows = sorted(((_clean(p.part or "(no part)"), _clean(p.name)), p) for p in dalus.parameters())
+        rows = sorted(((_clean(p.part or "(no part)"), _clean(p.name), p.id, p) for p in dalus.parameters()), key=lambda row: row[:3])
         term = (args.search or "").lower()
-        for (part, name), found in rows:
+        for part, name, _, found in rows:
             if term in part.lower() or term in name.lower():
-                stale = "  (stale)" if found.status == "stale" else ""
-                out.write("%s / %s = %s%s\n" % (part, name, _clean(found.quantity), stale))
+                status = {None: "", "nonFinite": "", "stale": "  (stale)"}.get(found.status, "  (valueStatus %s)" % _clean(found.status))
+                out.write("%s / %s = %s%s\n" % (part, name, _clean(found.quantity), status))
         return EXIT_OK
     except DalusError as error:
-        out.write("error: %s\n" % error)
+        out.write("error: %s\n" % _clean(error))
         return EXIT_ERROR
 
 

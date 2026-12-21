@@ -64,16 +64,18 @@ print("values from Dalus revision", dalus.revision)
   the lookup raises `StaleValue`; pass `allow_stale=True` to take the last value anyway. `Infinity`, `-Infinity`
   and `NaN` arrive as Python floats.
 - **One read per run.** The first lookup reads every part and variable of the branch at one revision, and later
-  lookups are answered from memory, so all values come from the same state of the model. `dalus.revision` names
-  that state: log it, and you know which values a run used. A long-running service can call `dalus.refresh()`, or
+  lookups are answered from memory, so all values come from the same state of the model. `dalus.revision` and each
+  parameter's `.revision` name that state: log it, and you know which values a run used. A long-running service can call `dalus.refresh()`, or
   pass `max_age=300` to re-read when the values are older than five minutes. A failed refresh keeps the values it
   had and raises.
-- **Errors.** Everything the module raises is a `DalusError`: `NotFound`, `AmbiguousName`, `UnitMismatch`,
-  `StaleValue`, `ApiError` (with `.status` and `.code`) and `ConfigError`. Decide what your program does when Dalus
-  cannot be reached; the module never falls back to a value it did not read.
+- **Errors.** Everything the module raises about Dalus or its answers is a `DalusError`: `NotFound`,
+  `AmbiguousName`, `UnitMismatch`, `StaleValue`, `ApiError` (with `.status` and `.code`) and `ConfigError`. A call
+  that cannot be right, such as passing both a name and an id, raises `ValueError`. Decide what your program does
+  when Dalus cannot be reached; the module never falls back to a value it did not read.
 
-Reading a large model takes a moment, about a second per request for a model of tens of megabytes, and a read
-takes one request per 500 parts or variables. Read once at start-up rather than per call, as the module does.
+Reading a large model takes a moment, about a second per request for a model of tens of megabytes. A read takes
+one request to find the branch, then one per page of parts and of variables (up to 500 each, fewer when they are
+large). Read once at start-up rather than per call, as the module does.
 
 ## 4. The example program
 
@@ -83,7 +85,8 @@ over, and 2 on an error such as a changed unit.
 
 ```console
 $ python power_budget.py
-Live from Dalus, branch main, revision 6f1c…
+Live from Dalus, branch main
+revision 6f1c…
   Power subsystem / battery_capacity         120 watt hour
   Power subsystem / max_depth_of_discharge   30 percentage
   Payload / power                            18 watt

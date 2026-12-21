@@ -95,6 +95,18 @@ class LookupTests(FakeTestCase):
         with self.assertRaises(dalus_live.NotFound):
             self.dalus().parameter(id="no-such-id")
 
+    def test_an_id_with_a_part_that_does_not_own_it_is_refused(self):
+        with self.assertRaises(dalus_live.NotFound) as caught:
+            self.dalus().parameter(id=self.payload_power, part="Avionics")
+        self.assertIn("Payload", str(caught.exception))
+        p = self.dalus().parameter(id=self.payload_power, part="Payload")
+        self.assertEqual((p.value, p.part), (18, "Payload"))
+
+    def test_a_label_that_is_another_parts_id_is_ambiguous(self):
+        self.fake.add_part(self.payload)  # labelled with the Payload part's id
+        with self.assertRaises(dalus_live.AmbiguousName):
+            self.dalus().parameter("power", part=self.payload)
+
     def test_name_and_id_together_are_refused(self):
         with self.assertRaises(ValueError):
             self.dalus().parameter("power", id=self.avionics_power)
@@ -109,10 +121,22 @@ class LookupTests(FakeTestCase):
     def test_a_variable_owned_by_two_parts_is_one_parameter(self):
         self.fake.parts[0]["attributeIds"].append(self.eclipse)  # also listed under Power subsystem
         self.assertEqual(self.dalus().parameter("eclipse_duration").value, 2100)
+        p = self.dalus().parameter("eclipse_duration", part="Power subsystem")
+        self.assertEqual((p.value, p.part), (2100, "Power subsystem"))
+        self.assertEqual(self.dalus().parameter("eclipse_duration", part="Orbit").part, "Orbit")
 
     def test_a_variable_without_a_value_reads_as_none(self):
         self.fake.add_variable("tbd", None, None, None, self.power)
         self.assertIsNone(self.dalus().parameter("tbd").value)
+
+    def test_a_caller_changing_an_array_value_does_not_change_the_next_lookup(self):
+        self.fake.add_variable("limits", [3, 1, 2], None, None, self.power)
+        dalus = self.dalus()
+        dalus.parameter("limits").value.sort()
+        self.assertEqual(dalus.parameter("limits").value, [3, 1, 2])
+
+    def test_each_parameter_carries_the_revision_it_was_read_at(self):
+        self.assertEqual(self.dalus().parameter("eclipse_duration").revision, self.fake.revision())
 
     def test_lists_every_parameter(self):
         names = sorted((p.part, p.name) for p in self.dalus().parameters())
@@ -213,6 +237,53 @@ class SnapshotTests(FakeTestCase):
         now[0] += 2
         self.assertEqual(dalus.parameter("power", part="Payload").value, 60)
 
+    def test_reading_the_revision_never_reloads(self):
+        now = [1000.0]
+        dalus = self.dalus(max_age=60, clock=lambda: now[0])
+        value = dalus.parameter("power", part="Payload")
+        self.fake.set_value(self.payload_power, 60)
+        now[0] += 120
+        self.assertEqual(dalus.revision, value.revision)
+
+    def test_an_edit_between_the_parts_and_the_variables_restarts_the_read(self):
+        reads = []
+        original = dalus_live.Dalus._collection
+
+        def edit_after_parts(dalus, name):
+            result = original(dalus, name)
+            if name == "parts" and not reads:
+                reads.append(name)
+                self.fake.set_value(self.payload_power, 60)
+            return result
+
+        dalus_live.Dalus._collection = edit_after_parts
+        self.addCleanup(setattr, dalus_live.Dalus, "_collection", original)
+        dalus = self.dalus()
+        self.assertEqual(dalus.parameter("power", part="Payload").value, 60)
+        self.assertEqual(dalus.revision, self.fake.revision())
+
+    def test_an_edit_between_variables_pages_restarts_the_read(self):
+        self.fake.max_page_size = 2
+        self.fake.edit_after_requests = (4, 1)  # parts: 2 pages, then variables page 2 of 3 sees an edit
+        dalus = self.dalus()
+        self.assertEqual(dalus.parameter("power", part="Payload").value, 18)
+        self.assertEqual(dalus.revision, self.fake.revision())
+
+    def test_an_empty_page_with_a_next_offset_is_an_error_not_a_loop(self):
+        self.fake.empty_page_with_next = True
+        with self.assertRaises(dalus_live.DalusError):
+            self.dalus().parameter("power", part="Payload")
+
+    def test_a_model_read_without_the_collection_is_an_error(self):
+        self.fake.drop_collection_key = True
+        with self.assertRaises(dalus_live.DalusError):
+            self.dalus().parameter("power", part="Payload")
+
+    def test_a_variable_without_unit_name_or_prefix_is_an_error(self):
+        del self.fake.variables[self.capacity]["prefix"]
+        with self.assertRaises(dalus_live.DalusError):
+            self.dalus().parameter("battery_capacity", unit="watt hour")
+
     def test_pages_are_followed(self):
         self.fake.max_page_size = 2
         for i in range(7):
@@ -222,7 +293,9 @@ class SnapshotTests(FakeTestCase):
 
     def test_reads_with_the_largest_page_size(self):
         self.dalus().parameter("power", part="Payload")
-        self.assertTrue(all("limit=500" in path for path in self.fake.model_reads()))
+        reads = self.fake.model_reads()
+        self.assertTrue(reads)
+        self.assertTrue(all("limit=500" in path for path in reads))
 
     def test_an_edit_between_pages_restarts_the_read(self):
         self.fake.max_page_size = 2
@@ -266,6 +339,26 @@ class BranchAndTransportTests(FakeTestCase):
         release = self.fake.branches[1]["branchId"]
         self.assertEqual(self.dalus(branch="release-1").branch_id, release)
         self.assertEqual(self.dalus(branch=release.upper()).branch_id, release)
+
+    def test_reads_the_named_branch(self):
+        release = self.fake.branches[1]["branchId"]
+        self.fake.branch_values[release] = {self.payload_power: 12}
+        self.assertEqual(self.dalus(branch="release-1").parameter("power", part="Payload").value, 12)
+        self.assertEqual(self.dalus().parameter("power", part="Payload").value, 18)
+
+    def test_an_unknown_id_is_not_matched_to_a_slug_that_spells_it(self):
+        spelled = "00000000-0000-4000-8000-000000000000"
+        self.fake.branches[1]["slug"] = spelled
+        with self.assertRaises(dalus_live.NotFound):
+            self.dalus(branch=spelled).parameter("power", part="Payload")
+
+    def test_a_503_with_a_cut_off_body_is_retried_then_a_dalus_error(self):
+        self.fake.truncated_errors = 1
+        self.assertEqual(self.dalus().parameter("power", part="Payload").value, 18)
+        self.fake.truncated_errors = 10
+        with self.assertRaises(dalus_live.ApiError) as caught:
+            self.dalus().parameter("power", part="Payload")
+        self.assertEqual(caught.exception.status, 503)
 
     def test_an_unknown_branch_lists_the_branches(self):
         with self.assertRaises(dalus_live.NotFound) as caught:
@@ -348,8 +441,31 @@ class CliTests(FakeTestCase):
         self.fake.add_part("Evil\x1b[2Jpart")
         self.fake.add_variable("x\nfake line", 1, None, None, self.fake.parts[-1]["id"])
         code, out = self.run_cli("list")
+        self.assertEqual(code, 0)
         self.assertNotIn("\x1b", out)
         self.assertNotIn("x\nfake", out)
+        self.assertIn("Evil\\u001b[2Jpart / x fake line = 1", out)
+
+    def test_error_messages_are_escaped_too(self):
+        self.fake.add_part("Evil\x1b[2Jpart")
+        code, out = self.run_cli("get", "power", "--part", "Nope")
+        self.assertEqual(code, 2)
+        self.assertNotIn("\x1b", out)
+        self.assertEqual(out.count("\n"), 1)
+
+    def test_list_with_two_rows_of_the_same_part_and_name(self):
+        twin = self.fake.add_part("Payload")
+        self.fake.add_variable("power", 4, "watt", None, twin)
+        self.fake.add_variable("free", 1)
+        self.fake.add_variable("free", 2)
+        code, out = self.run_cli("list")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.count("Payload / power"), 2)
+
+    def test_list_marks_any_value_status(self):
+        self.fake.variables[self.capacity]["valueStatus"] = "somethingNew"
+        code, out = self.run_cli("list")
+        self.assertIn("120 watt hour  (valueStatus somethingNew)", out)
 
     def test_get(self):
         code, out = self.run_cli("get", "power", "--part", "Avionics")
@@ -383,6 +499,24 @@ class PowerBudgetTests(FakeTestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("FAIL", out)
         self.assertIn("33.5%", out)
+
+    def test_impossible_inputs_stop_the_run(self):
+        for var_id, value in ((self.eclipse, -2100), (self.payload_power, -50), (self.max_dod, 150), (self.max_dod, 0)):
+            with self.subTest(value=value):
+                original = self.fake.variables[var_id]["value"]
+                self.fake.set_value(var_id, value)
+                code, out = self.run_budget()
+                self.fake.set_value(var_id, original)
+                self.assertEqual(code, 2, out)
+
+    def test_exactly_at_the_limit_passes(self):
+        # 0.42 W for 30 min on 0.7 Wh is 30% exactly, but 30.000000000000004 in floats.
+        self.fake.set_value(self.capacity, 0.7)
+        self.fake.set_value(self.payload_power, 0.42)
+        self.fake.set_value(self.avionics_power, 0)
+        self.fake.set_value(self.eclipse, 1800)
+        code, out = self.run_budget()
+        self.assertEqual(code, 0, out)
 
     def test_a_unit_change_in_dalus_stops_the_run(self):
         self.fake.variables[self.eclipse].update(value=35, unitName="minute")

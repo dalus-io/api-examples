@@ -13,10 +13,11 @@ Exit 0 within the limit, 1 over it, 2 on an error.
 import math
 import sys
 
-from dalus_live import Dalus, DalusError
+from dalus_live import Dalus, DalusError, _clean
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2
 SECONDS_PER_HOUR = 3600
+TOLERANCE_POINTS = 1e-9  # 30% computed as 30.000000000000004 is still 30%
 
 
 def _number(parameter):
@@ -40,19 +41,23 @@ def main(environ=None, out=None):
         capacity, max_dod, payload, avionics, eclipse = (_number(p) for p in used)
         if capacity <= 0:
             raise DalusError("battery_capacity must be above 0 Wh; Dalus has %s." % capacity)
+        if min(payload, avionics, eclipse) < 0:
+            raise DalusError("Loads and eclipse_duration cannot be negative; Dalus has %s W, %s W, %s s." % (payload, avionics, eclipse))
+        if not 0 < max_dod <= 100:
+            raise DalusError("max_depth_of_discharge must be above 0 and at most 100%%; Dalus has %s." % max_dod)
     except DalusError as error:
-        out.write("error: %s\n" % error)
+        out.write("error: %s\n" % _clean(error))
         return EXIT_ERROR
 
-    out.write("Live from Dalus, branch %s, revision %s\n" % (dalus.branch, dalus.revision))
+    out.write("Live from Dalus, branch %s\nrevision %s\n" % (_clean(dalus.branch), used[0].revision))
     for p in used:
-        out.write("  %-42s %s\n" % ("%s / %s" % (p.part, p.name), p.quantity))
+        out.write("  %-42s %s\n" % (_clean("%s / %s" % (p.part, p.name)), _clean(p.quantity)))
     load = payload + avionics
     energy = load * eclipse / SECONDS_PER_HOUR
     dod = 100 * energy / capacity
     out.write("\nEclipse: %g W for %.1f min = %.2f Wh\n" % (load, eclipse / 60, energy))
     out.write("Depth of discharge: %.1f%% of %g Wh (limit %g%%)\n" % (dod, capacity, max_dod))
-    if dod <= max_dod:
+    if dod <= max_dod + TOLERANCE_POINTS:
         out.write("PASS  margin %.1f points\n" % (max_dod - dod))
         return EXIT_PASS
     out.write("FAIL  %.1f points over the limit\n" % (dod - max_dod))
