@@ -327,6 +327,10 @@ def _show(value):
     return str(value)
 
 
+class _TooDeep(DalusError):
+    pass
+
+
 MAX_VALUE_DEPTH = 32  # arrays inside arrays; deeper than any parameter, shallower than Python's recursion limit
 
 
@@ -337,7 +341,7 @@ def _value(variable):
 
     def plain(item, depth):
         if depth > MAX_VALUE_DEPTH:
-            raise DalusError("Dalus sent variable %s with a value nested deeper than %d levels" % (variable["id"], MAX_VALUE_DEPTH))
+            raise _TooDeep("Dalus sent variable %s with a value nested deeper than %d levels" % (variable["id"], MAX_VALUE_DEPTH))
         if isinstance(item, list):
             return [plain(x, depth + 1) for x in item]
         if isinstance(item, dict):
@@ -472,7 +476,8 @@ class Dalus:
         raise DalusError("The model kept changing while it was being read; try again.")
 
     def parameters(self):
-        """Every variable of the branch, once each."""
+        """Every variable of the branch, once each. A stale value is listed as it is; a value nested
+        too deep to read is listed with value None and status "tooDeep" (parameter() refuses it)."""
         snapshot = self._current()
         return [self._parameter(snapshot, var_id, (snapshot.owners.get(var_id) or [None])[0], listing=True) for var_id in snapshot.variables]
 
@@ -548,7 +553,13 @@ class Dalus:
         if status == "stale" and not (allow_stale or listing):
             raise StaleValue("Dalus could not recalculate %s, so its value may be out of date. Fix the formula in Dalus, or pass allow_stale=True." % snapshot.describe(var_id))
         parts = tuple(snapshot.label(p) for p in snapshot.owners.get(var_id, []))
-        return Parameter(var_id, variable.get("name"), snapshot.label(part_id) if part_id else None, parts, _value(variable),
+        try:
+            value = _value(variable)
+        except _TooDeep:
+            if not listing:
+                raise
+            value, status = None, "tooDeep"  # listed so the rest of the branch stays readable
+        return Parameter(var_id, variable.get("name"), snapshot.label(part_id) if part_id else None, parts, value,
                          variable.get("unitName"), variable.get("prefix"), status, snapshot.revision)
 
 
@@ -609,7 +620,7 @@ def main(argv=None, environ=None, out=None):
         term = (args.search or "").lower()
         for part, name, _, found in rows:
             if term in part.lower() or term in name.lower():
-                status = {None: "", "nonFinite": "", "stale": "  (stale)"}.get(found.status, "  (valueStatus %s)" % _clean(found.status))
+                status = {None: "", "nonFinite": "", "stale": "  (stale)", "tooDeep": "  (value nested too deep to read)"}.get(found.status, "  (valueStatus %s)" % _clean(found.status))
                 out.write("%s / %s = %s%s\n" % (part, name, _clean(found.quantity), status))
         return EXIT_OK
     except DalusError as error:

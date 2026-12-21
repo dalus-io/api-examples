@@ -134,3 +134,6 @@ run against a real Dalus: that run is the demo above.
 - Names, parts and values are printed with control characters escaped.
 - A response whose body takes longer than five minutes in total, error bodies included, is abandoned, so a server that trickles bytes cannot
   hold your program.
+- A value nested more than 32 lists deep is refused when you look it up, and `list` shows it as
+  `(value nested too deep to read)`; the other parameters stay readable. On Python 3.9 and 3.10, a value nested
+  about 1,000 levels deep is past what Python's JSON reader can decode, so the whole read fails with an error.

@@ -40,6 +40,11 @@ class FakeTestCase(unittest.TestCase):
         env.update(extra)
         return env
 
+    def run_cli(self, *argv, **env):
+        out = io.StringIO()
+        code = dalus_live.main(list(argv), environ=self.environ(**env), out=out)
+        return code, out.getvalue()
+
 
 class LookupTests(FakeTestCase):
     def test_reads_a_parameter_by_part_and_name(self):
@@ -278,6 +283,13 @@ class ValueStatusTests(FakeTestCase):
                 with self.assertRaisesRegex(dalus_live.DalusError, "value nested deeper than 32"):
                     dalus.parameter("deep%d" % levels)
                 self.assertEqual(dalus.parameter("power", part="Payload").value, 18)
+                listed = {p.name: p for p in dalus.parameters()}
+                self.assertEqual((listed["deep%d" % levels].value, listed["deep%d" % levels].status), (None, "tooDeep"))
+                for search in ([], ["--search", "power"]):
+                    code, out = self.run_cli("list", *search)
+                    self.assertEqual(code, 0, out)
+                    self.assertIn("Payload / power = 18 watt", out)
+                self.assertIn("deep%d = (no value)  (value nested too deep to read)" % levels, self.run_cli("list")[1])
 
     def test_an_unknown_status_is_refused(self):
         self.fake.variables[self.capacity]["valueStatus"] = "somethingNew"
@@ -630,11 +642,6 @@ class BranchAndTransportTests(FakeTestCase):
 
 
 class CliTests(FakeTestCase):
-    def run_cli(self, *argv, **env):
-        out = io.StringIO()
-        code = dalus_live.main(list(argv), environ=self.environ(**env), out=out)
-        return code, out.getvalue()
-
     def test_models(self):
         code, out = self.run_cli("models")
         self.assertEqual(code, 0)
