@@ -148,7 +148,7 @@ class FakeDalus:
                 parts = url.path.strip("/").split("/")
                 if parts == ["api", "v1", "models"]:
                     return self._send(200, {"models": [{"modelId": fake.model_id, "name": "Cubesat bus", "slug": "cubesat-bus"}]})
-                if len(parts) == 5 and parts[4] == "branches":
+                if len(parts) == 5 and parts[:3] == ["api", "v1", "models"] and parts[4] == "branches":
                     if parts[3] != fake.model_id:
                         return self._error(404, "not_found", "Model not found")
                     offset = int(query.get("offset", 0))
@@ -156,7 +156,7 @@ class FakeDalus:
                     if offset + 1 < len(fake.branches):
                         body["nextOffset"] = offset + 1
                     return self._send(200, body)
-                if len(parts) == 4:
+                if len(parts) == 4 and parts[:3] == ["api", "v1", "models"]:
                     if parts[3] != fake.model_id:
                         return self._error(404, "not_found", "Model not found")
                     if query.get("branchId") not in [b["branchId"] for b in fake.branches]:

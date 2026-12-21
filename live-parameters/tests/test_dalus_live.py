@@ -743,6 +743,16 @@ class PowerBudgetTests(FakeTestCase):
         self.assertEqual(code, 1)
         self.assertIn("FAIL  0.017 points over the limit", out)
 
+    def test_the_verdict_and_the_margin_agree_at_the_tolerance_edge(self):
+        # 30.000000001% of a 30% limit is over by 1e-9 points, just past the float tolerance.
+        self.fake.set_value(self.capacity, 100)
+        self.fake.set_value(self.payload_power, 21.000000001)
+        self.fake.set_value(self.eclipse, 3600)
+        code, out = self.run_budget()
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL  1e-09 points over the limit", out)
+        self.assertNotIn("PASS", out)
+
     def test_exactly_at_the_limit_passes(self):
         # 0.42 W for 30 min on 0.7 Wh is 30% exactly, but 30.000000000000004 in floats.
         self.fake.set_value(self.capacity, 0.7)

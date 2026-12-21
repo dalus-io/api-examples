@@ -22,9 +22,8 @@ TOLERANCE_POINTS = 1e-9  # 30% computed as 30.000000000000004 is still 30%
 
 
 def _points(difference):
-    """One decimal, or two significant digits when that would round a real difference to 0.0.
-    A difference within the float tolerance is 0."""
-    if abs(difference) <= TOLERANCE_POINTS:
+    """One decimal, or two significant digits when that would round a real difference to 0.0."""
+    if difference == 0:
         return "0.0"
     return "%.1f" % difference if abs(difference) >= 0.05 else "%.2g" % difference
 
@@ -67,10 +66,13 @@ def main(environ=None, out=None):
     dod = 100 * energy / capacity
     out.write("\nEclipse: %g W for %.1f min = %.2f Wh\n" % (load, eclipse / 60, energy))
     out.write("Depth of discharge: %.1f%% of %g Wh (limit %g%%)\n" % (dod, capacity, max_dod))
-    if dod <= max_dod + TOLERANCE_POINTS:
-        out.write("PASS  margin %s points\n" % _points(max_dod - dod))
+    margin = max_dod - dod
+    if abs(margin) <= TOLERANCE_POINTS:
+        margin = 0.0  # float error on a budget exactly at the limit: the verdict and the text both say 0
+    if margin >= 0:
+        out.write("PASS  margin %s points\n" % _points(margin))
         return EXIT_PASS
-    out.write("FAIL  %s points over the limit\n" % _points(dod - max_dod))
+    out.write("FAIL  %s points over the limit\n" % _points(-margin))
     return EXIT_FAIL
 
 
