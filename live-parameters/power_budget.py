@@ -28,6 +28,16 @@ def _points(difference):
     return "%.1f" % difference if abs(difference) >= 0.05 else "%.2g" % difference
 
 
+def _percent(dod, limit, margin):
+    """The depth of discharge with one decimal, or more when one would make it look on the wrong
+    side of the limit (30.1% shown against a 30.08% limit that it is within)."""
+    for digits in range(1, 10):
+        shown = round(dod, digits)
+        if margin == 0 or (shown <= limit) == (margin >= 0) and shown != limit:
+            return "%.*f" % (digits, dod)
+    return "%.10g" % dod
+
+
 def _number(parameter):
     value = parameter.value
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -65,10 +75,10 @@ def main(environ=None, out=None):
     energy = load * eclipse / SECONDS_PER_HOUR
     dod = 100 * energy / capacity
     out.write("\nEclipse: %g W for %.1f min = %.2f Wh\n" % (load, eclipse / 60, energy))
-    out.write("Depth of discharge: %.1f%% of %g Wh (limit %g%%)\n" % (dod, capacity, max_dod))
     margin = max_dod - dod
     if abs(margin) <= TOLERANCE_POINTS:
         margin = 0.0  # float error on a budget exactly at the limit: the verdict and the text both say 0
+    out.write("Depth of discharge: %s%% of %g Wh (limit %g%%)\n" % (_percent(dod, max_dod, margin), capacity, max_dod))
     if margin >= 0:
         out.write("PASS  margin %s points\n" % _points(margin))
         return EXIT_PASS

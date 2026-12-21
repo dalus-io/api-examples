@@ -442,11 +442,17 @@ class SnapshotTests(FakeTestCase):
         dalus = self.dalus()
         dalus.parameter("power", part="Payload")
         revision = dalus.revision
-        self.fake.omit_revision = True
+        # New parts (owners swapped) read fine; the variables then fail validation.
+        payload, avionics = self.fake.parts[1], self.fake.parts[2]
+        payload["attributeIds"], avionics["attributeIds"] = avionics["attributeIds"], payload["attributeIds"]
+        self.fake.duplicate_variable = self.eclipse
         with self.assertRaises(dalus_live.DalusError):
             dalus.refresh()
         self.assertEqual(dalus.revision, revision)
         self.assertEqual(dalus.parameter("power", part="Payload").value, 18)
+        self.fake.duplicate_variable = None
+        dalus.refresh()
+        self.assertEqual(dalus.parameter("power", part="Payload").value, 9)
 
 
 class BranchAndTransportTests(FakeTestCase):
@@ -752,6 +758,17 @@ class PowerBudgetTests(FakeTestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("FAIL  1e-09 points over the limit", out)
         self.assertNotIn("PASS", out)
+
+    def test_the_printed_depth_of_discharge_never_contradicts_the_verdict(self):
+        self.fake.set_value(self.capacity, 100)
+        self.fake.set_value(self.eclipse, 3600)
+        for payload, limit, verdict, shown in ((21.06, 30.08, "PASS", "30.06%"), (21.04, 30.02, "FAIL", "30.04%")):
+            with self.subTest(payload=payload, limit=limit):
+                self.fake.set_value(self.payload_power, payload)
+                self.fake.set_value(self.max_dod, limit)
+                code, out = self.run_budget()
+                self.assertIn(verdict, out)
+                self.assertIn("Depth of discharge: %s" % shown, out)
 
     def test_exactly_at_the_limit_passes(self):
         # 0.42 W for 30 min on 0.7 Wh is 30% exactly, but 30.000000000000004 in floats.
