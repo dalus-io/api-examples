@@ -21,6 +21,11 @@ SECONDS_PER_HOUR = 3600
 TOLERANCE_POINTS = 1e-9  # 30% computed as 30.000000000000004 is still 30%
 
 
+def _points(difference):
+    """One decimal, or two significant digits when that would round a real difference to 0.0."""
+    return "%.1f" % difference if abs(difference) >= 0.05 else "%.2g" % difference
+
+
 def _number(parameter):
     value = parameter.value
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -60,9 +65,9 @@ def main(environ=None, out=None):
     out.write("\nEclipse: %g W for %.1f min = %.2f Wh\n" % (load, eclipse / 60, energy))
     out.write("Depth of discharge: %.1f%% of %g Wh (limit %g%%)\n" % (dod, capacity, max_dod))
     if dod <= max_dod + TOLERANCE_POINTS:
-        out.write("PASS  margin %.1f points\n" % (max_dod - dod))
+        out.write("PASS  margin %s points\n" % _points(max_dod - dod))
         return EXIT_PASS
-    out.write("FAIL  %.1f points over the limit\n" % (dod - max_dod))
+    out.write("FAIL  %s points over the limit\n" % _points(dod - max_dod))
     return EXIT_FAIL
 
 

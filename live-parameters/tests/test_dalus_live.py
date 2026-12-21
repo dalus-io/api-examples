@@ -2,6 +2,7 @@ import io
 import math
 import os
 import sys
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -544,18 +545,22 @@ class BranchAndTransportTests(FakeTestCase):
         original = dalus_live.RESPONSE_DEADLINE_SECONDS
         dalus_live.RESPONSE_DEADLINE_SECONDS = 0.3
         self.addCleanup(setattr, dalus_live, "RESPONSE_DEADLINE_SECONDS", original)
+        started = time.monotonic()
         with self.assertRaises(dalus_live.DalusError) as caught:
             self.dalus().parameter("power", part="Payload")
         self.assertIn("seconds", str(caught.exception))
+        self.assertLess(time.monotonic() - started, 2)  # the whole drip takes far longer
 
     def test_a_trickling_error_body_hits_the_deadline(self):
         self.fake.drip_seconds, self.fake.drip_errors = 0.05, True
         original = dalus_live.RESPONSE_DEADLINE_SECONDS
         dalus_live.RESPONSE_DEADLINE_SECONDS = 0.3
         self.addCleanup(setattr, dalus_live, "RESPONSE_DEADLINE_SECONDS", original)
+        started = time.monotonic()
         with self.assertRaises(dalus_live.DalusError) as caught:
             Dalus(self.fake.url, "dal_wrong", model=self.fake.model_id).parameter("power", part="Payload")
         self.assertIn("seconds", str(caught.exception))
+        self.assertLess(time.monotonic() - started, 2)
 
     def test_refresh_finds_the_branch_again(self):
         dalus = self.dalus(branch="release-1")
@@ -731,6 +736,12 @@ class PowerBudgetTests(FakeTestCase):
                 code, out = self.run_budget()
                 self.fake.set_value(var_id, original)
                 self.assertEqual(code, 2, out)
+
+    def test_a_small_miss_shows_its_size(self):
+        self.fake.set_value(self.payload_power, 52.75)  # 30.017% of a 30% limit
+        code, out = self.run_budget()
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  0.017 points over the limit", out)
 
     def test_exactly_at_the_limit_passes(self):
         # 0.42 W for 30 min on 0.7 Wh is 30% exactly, but 30.000000000000004 in floats.

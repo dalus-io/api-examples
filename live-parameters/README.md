@@ -38,9 +38,10 @@ $ python dalus_live.py list --search power
 Avionics / power = 9 watt
 Payload / power = 18 watt
 Power subsystem / battery_capacity = 120 watt hour
+Power subsystem / max_depth_of_discharge = 30 percentage
 ```
 
-Each line is `part / variable = value prefix unit`. `python dalus_live.py get power --part Payload` reads one.
+Each line is `part / variable = value prefix unit`; `--search` matches part labels and names. `python dalus_live.py get power --part Payload` reads one.
 
 ## 3. Use them in your code
 
