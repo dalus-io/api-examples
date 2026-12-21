@@ -11,9 +11,10 @@ Exit 0 within the limit, 1 over it, 2 on an error.
 """
 
 import math
+import os
 import sys
 
-from dalus_live import Dalus, DalusError, _clean
+from dalus_live import Dalus, DalusError, _clean, _Redacting
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2
 SECONDS_PER_HOUR = 3600
@@ -28,7 +29,8 @@ def _number(parameter):
 
 
 def main(environ=None, out=None):
-    out = out or sys.stdout
+    environ = os.environ if environ is None else environ
+    out = _Redacting(out or sys.stdout, environ.get("DALUS_API_KEY"))  # never print the key
     try:
         dalus = Dalus.from_env(environ=environ)
         used = [
@@ -49,7 +51,7 @@ def main(environ=None, out=None):
         out.write("error: %s\n" % _clean(error))
         return EXIT_ERROR
 
-    out.write("Live from Dalus, branch %s\nrevision %s\n" % (_clean(dalus.branch), used[0].revision))
+    out.write("Live from Dalus, branch %s\nrevision %s\n" % (_clean(dalus.branch), _clean(used[0].revision)))
     for p in used:
         out.write("  %-42s %s\n" % (_clean("%s / %s" % (p.part, p.name)), _clean(p.quantity)))
     load = payload + avionics

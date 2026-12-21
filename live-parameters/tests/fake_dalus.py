@@ -42,6 +42,7 @@ class FakeDalus:
         self.empty_page_with_next = False  # a broken server: an empty page that still has nextOffset
         self.drop_collection_key = False  # a model read whose model object lacks the collection
         self.drip_seconds = None  # send a response one byte at a time, this far apart
+        self.drip_errors = False  # ... only error responses
         self.duplicate_variable = None  # a variable id sent twice
 
     def add_part(self, label, part_id=None):
@@ -88,7 +89,7 @@ class FakeDalus:
                 for key, value in (headers or {}).items():
                     self.send_header(key, value)
                 self.end_headers()
-                if fake.drip_seconds is None:
+                if fake.drip_seconds is None or (fake.drip_errors and status < 400):
                     self.wfile.write(data)
                     return
                 for i in range(len(data)):
@@ -167,13 +168,13 @@ class FakeDalus:
                         body["model"]["variables"] = body["model"]["variables"] + [self._public(twin)]
                     if fake.drop_collection_key:
                         body["model"] = {}
-                    self._send(200, body)
+                    # The edit lands before the answer goes out, so the client's next read always sees it.
                     if fake.edit_after_requests is not None:
                         n, times = fake.edit_after_requests
                         if len(fake.model_reads()) >= n and times > 0:
                             fake.version += 1
                             fake.edit_after_requests = (len(fake.model_reads()) + 1, times - 1)
-                    return
+                    return self._send(200, body)
                 self._error(404, "not_found", "Not found")
 
             @staticmethod

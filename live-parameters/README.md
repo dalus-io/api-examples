@@ -56,7 +56,8 @@ print("values from Dalus revision", dalus.revision)
 - **Name and part.** A name that is unique in the model needs no `part`. When two parts own a variable of the same
   name, such as `power` above, pass the part's label (or its id), or the lookup stops and lists them. A name that
   is not found stops the run with the names closest to it. `parameter(id=...)` reads by variable id, which stays the
-  same when a variable is renamed.
+  same when a variable is renamed. A parameter's `.part` is the part it was found through, and `.parts` lists
+  every part that owns it.
 - **Units.** Pass `unit`, and `prefix` when the value carries an SI prefix (`unit="gram", prefix="kilo"`). If
   someone changes the unit or the prefix in Dalus, the lookup raises `UnitMismatch` instead of handing your code
   0.12 kWh as if it were 0.12 Wh. Use the unit names `list` prints. Without `unit`, nothing is checked.
@@ -75,8 +76,8 @@ print("values from Dalus revision", dalus.revision)
   when Dalus cannot be reached; the module never falls back to a value it did not read.
 
 Reading a large model takes a moment, about a second per request for a model of tens of megabytes. A read takes
-one request to find the branch, then one per page of parts and of variables (up to 500 each, fewer when they are
-large). Read once at start-up rather than per call, as the module does.
+a request per page of the branch listing (100 branches each) to find the branch, then one per page of parts and of
+variables (up to 500 each, fewer when they are large). Read once at start-up rather than per call, as the module does.
 
 ## 4. The example program
 
@@ -126,5 +127,5 @@ run against a real Dalus: that run is the demo above.
 - The key goes only to `https://` origins (plain `http://` only for `localhost`), and redirects are refused, so
   the key never reaches another host. Error messages and the command line output never print it.
 - Names, parts and values are printed with control characters escaped.
-- A response that takes longer than five minutes in total is abandoned, so a server that trickles bytes cannot
+- A response whose body takes longer than five minutes in total, error bodies included, is abandoned, so a server that trickles bytes cannot
   hold your program.

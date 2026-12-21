@@ -121,6 +121,9 @@ class LookupTests(FakeTestCase):
     def test_a_variable_owned_by_two_parts_is_one_parameter(self):
         self.fake.parts[0]["attributeIds"].append(self.eclipse)  # also listed under Power subsystem
         self.assertEqual(self.dalus().parameter("eclipse_duration").value, 2100)
+        shared = [p for p in self.dalus().parameters() if p.id == self.eclipse]
+        self.assertEqual(len(shared), 1)
+        self.assertEqual(shared[0].parts, ("Power subsystem", "Orbit"))
         p = self.dalus().parameter("eclipse_duration", part="Power subsystem")
         self.assertEqual((p.value, p.part), (2100, "Power subsystem"))
         self.assertEqual(self.dalus().parameter("eclipse_duration", part="Orbit").part, "Orbit")
@@ -258,6 +261,14 @@ class SnapshotTests(FakeTestCase):
         now[0] += 2
         self.assertEqual(dalus.parameter("power", part="Payload").value, 60)
 
+    def test_a_parameter_keeps_the_owners_of_its_own_revision(self):
+        dalus = self.dalus()
+        value = dalus.parameter("power", part="Payload")
+        payload, avionics = self.fake.parts[1], self.fake.parts[2]
+        payload["attributeIds"], avionics["attributeIds"] = avionics["attributeIds"], payload["attributeIds"]
+        dalus.refresh()
+        self.assertEqual(value.parts, ("Payload",))
+
     def test_reading_the_revision_never_reloads(self):
         now = [1000.0]
         dalus = self.dalus(max_age=60, clock=lambda: now[0])
@@ -290,6 +301,8 @@ class SnapshotTests(FakeTestCase):
         self.fake.max_page_size = 2
         self.fake.edit_after_requests = (1, 5)  # attempts 1-3 each see an edit between pages
         self.assertEqual(self.dalus().parameter("power", part="Payload").value, 18)
+        # 3 failed attempts of 2 parts pages, then 2 parts pages and 3 variables pages
+        self.assertEqual(len(self.fake.model_reads()), 3 * 2 + 2 + 3)
 
     def test_an_edit_between_variables_pages_restarts_the_read(self):
         self.fake.max_page_size = 2
@@ -340,6 +353,7 @@ class SnapshotTests(FakeTestCase):
         with self.assertRaises(dalus_live.DalusError) as caught:
             self.dalus().parameter("power", part="Payload")
         self.assertIn("kept changing", str(caught.exception))
+        self.assertEqual(len(self.fake.model_reads()), 4 * 2)  # 4 attempts, each stopped on its second parts page
 
     def test_a_server_repeating_next_offset_is_an_error_not_a_loop(self):
         self.fake.max_page_size = 2
@@ -430,6 +444,15 @@ class BranchAndTransportTests(FakeTestCase):
             self.dalus().parameter("power", part="Payload")
         self.assertIn("seconds", str(caught.exception))
 
+    def test_a_trickling_error_body_hits_the_deadline(self):
+        self.fake.drip_seconds, self.fake.drip_errors = 0.05, True
+        original = dalus_live.RESPONSE_DEADLINE_SECONDS
+        dalus_live.RESPONSE_DEADLINE_SECONDS = 0.3
+        self.addCleanup(setattr, dalus_live, "RESPONSE_DEADLINE_SECONDS", original)
+        with self.assertRaises(dalus_live.DalusError) as caught:
+            Dalus(self.fake.url, "dal_wrong", model=self.fake.model_id).parameter("power", part="Payload")
+        self.assertIn("seconds", str(caught.exception))
+
     def test_refresh_finds_the_branch_again(self):
         dalus = self.dalus(branch="release-1")
         dalus.parameter("power", part="Payload")
@@ -500,6 +523,13 @@ class CliTests(FakeTestCase):
         self.assertNotIn("x\nfake", out)
         self.assertIn("Evil\\u001b[2Jpart / x\\u000afake line = 1", out)
 
+    def test_list_escapes_lone_surrogates(self):
+        self.fake.add_variable("bad\ud800name", 1, None, None, self.power)
+        code, out = self.run_cli("list")
+        self.assertEqual(code, 0)
+        self.assertIn("bad\\ud800name", out)
+        out.encode("utf-8")
+
     def test_list_keeps_spaces_so_labels_stay_distinct(self):
         twin = self.fake.add_part("Power  subsystem")
         self.fake.add_variable("battery_capacity", 80, "watt hour", None, twin)
@@ -549,6 +579,12 @@ class CliTests(FakeTestCase):
 
 
 class PowerBudgetTests(FakeTestCase):
+    def test_never_prints_the_key(self):
+        self.fake.echo_key_in_errors = True
+        code, out = self.run_budget(DALUS_MODEL="no-such-model")
+        self.assertEqual(code, 2)
+        self.assertNotIn(API_KEY, out)
+
     def run_budget(self, **env):
         out = io.StringIO()
         code = power_budget.main(environ=self.environ(**env), out=out)

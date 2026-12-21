@@ -122,13 +122,14 @@ class Client:
         request.add_header("Authorization", "Bearer " + self.api_key)
         request.add_header("Accept", "application/json")
         request.add_header("User-Agent", USER_AGENT)
+        deadline = time.monotonic() + RESPONSE_DEADLINE_SECONDS
         try:
             with self.opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-                raw = _read_within_deadline(response)
+                raw = _read_within_deadline(response, deadline)
         except urllib.error.HTTPError as error:
             try:
                 with error:
-                    raw = error.read()
+                    raw = _read_within_deadline(error, deadline)
             except (OSError, http.client.HTTPException):
                 raw = b""  # the error body was cut short; the status still says what happened
             try:
@@ -140,7 +141,7 @@ class Client:
             raise DalusError("Could not reach %s: %s" % (self.base_url, error)) from None
         try:
             body = json.loads(raw.decode("utf-8"), parse_int=_javascript_int)
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:
             raise DalusError("Dalus sent a response that is not JSON: %s" % error) from None
         if not isinstance(body, dict):
             raise DalusError("Dalus sent a response that is not a JSON object")
@@ -168,10 +169,9 @@ class Client:
                 return items
 
 
-def _read_within_deadline(response):
-    """The whole body, or an error once it has taken RESPONSE_DEADLINE_SECONDS: the socket timeout
-    alone lets a server that sends a byte now and then hold the program forever."""
-    deadline = time.monotonic() + RESPONSE_DEADLINE_SECONDS
+def _read_within_deadline(response, deadline):
+    """The whole body, or an error once the exchange has taken RESPONSE_DEADLINE_SECONDS: the socket
+    timeout alone lets a server that sends a byte now and then hold the program forever."""
     chunks = []
     while True:
         chunk = response.read1(65536) if hasattr(response, "read1") else response.read(65536)
@@ -250,10 +250,10 @@ ANY = object()  # parameter(unit=ANY): do not check the unit
 class Parameter:
     """One variable of the model as it was when the branch was read."""
 
-    __slots__ = ("id", "name", "part", "value", "unit", "prefix", "status", "revision")
+    __slots__ = ("id", "name", "part", "parts", "value", "unit", "prefix", "status", "revision")
 
-    def __init__(self, id, name, part, value, unit, prefix, status, revision):
-        self.id, self.name, self.part, self.value = id, name, part, value
+    def __init__(self, id, name, part, parts, value, unit, prefix, status, revision):
+        self.id, self.name, self.part, self.parts, self.value = id, name, part, parts, value
         self.unit, self.prefix, self.status, self.revision = unit, prefix, status, revision
 
     @property
@@ -400,11 +400,6 @@ class Dalus:
                 return _Snapshot(revision, parts, variables)
         raise DalusError("The model kept changing while it was being read; try again.")
 
-    def owners(self, parameter):
-        """The labels of every part that owns the parameter, or [None] for a variable in no part."""
-        snapshot = self._current()
-        return [snapshot.label(p) for p in snapshot.owners.get(parameter.id, [])] or [None]
-
     def parameters(self):
         """Every variable of the branch, once each."""
         snapshot = self._current()
@@ -476,7 +471,8 @@ class Dalus:
             raise DalusError("%s has valueStatus %r, which this script does not know; not using it." % (snapshot.describe(var_id), status))
         if status == "stale" and not (allow_stale or listing):
             raise StaleValue("Dalus could not recalculate %s, so its value may be out of date. Fix the formula in Dalus, or pass allow_stale=True." % snapshot.describe(var_id))
-        return Parameter(var_id, variable.get("name"), snapshot.label(part_id) if part_id else None, _value(variable),
+        parts = tuple(snapshot.label(p) for p in snapshot.owners.get(var_id, []))
+        return Parameter(var_id, variable.get("name"), snapshot.label(part_id) if part_id else None, parts, _value(variable),
                          variable.get("unitName"), variable.get("prefix"), status, snapshot.revision)
 
 
@@ -486,7 +482,7 @@ class Dalus:
 def _clean(text):
     """One line of terminal output: control characters (line breaks included) escaped, spaces kept."""
     text = str(text)
-    return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", lambda m: "\\u%04x" % ord(m.group()), text)
+    return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]", lambda m: "\\u%04x" % ord(m.group()), text)
 
 
 class _Redacting:
@@ -517,19 +513,19 @@ def main(argv=None, environ=None, out=None):
         if args.command == "models":
             client = Client(environ.get("DALUS_API_URL"), environ.get("DALUS_API_KEY"))
             for model in client.pages("/api/v1/models", {}, "models"):
-                out.write("%s  %s\n" % (model.get("modelId"), _clean(model.get("name", ""))))
+                out.write("%s  %s\n" % (_clean(model.get("modelId")), _clean(model.get("name", ""))))
             return EXIT_OK
         dalus = Dalus.from_env(model=args.model, branch=args.branch, environ=environ)
         if args.command == "branches":
             for branch in dalus.client.pages(model_path(dalus.model) + "/branches", {}, "branches"):
-                out.write("%s  %s  slug=%s  %s\n" % (branch.get("branchId"), _clean(branch.get("name", "")), _clean(branch.get("slug", "")), branch.get("status", "")))
+                out.write("%s  %s  slug=%s  %s\n" % (_clean(branch.get("branchId")), _clean(branch.get("name", "")), _clean(branch.get("slug", "")), _clean(branch.get("status", ""))))
             return EXIT_OK
         if args.command == "get":
             found = dalus.parameter(args.name, part=args.part)
             out.write("%s / %s = %s\n" % (_clean(found.part), _clean(found.name), _clean(found.quantity)))
             return EXIT_OK
-        out.write("# branch %s, revision %s\n" % (_clean(dalus.branch), dalus.revision))
-        rows = sorted(((_clean(part or "(no part)"), _clean(p.name), p.id, p) for p in dalus.parameters() for part in dalus.owners(p)), key=lambda row: row[:3])
+        out.write("# branch %s, revision %s\n" % (_clean(dalus.branch), _clean(dalus.revision)))
+        rows = sorted(((_clean(part or "(no part)"), _clean(p.name), p.id, p) for p in dalus.parameters() for part in (p.parts or (None,))), key=lambda row: row[:3])
         term = (args.search or "").lower()
         for part, name, _, found in rows:
             if term in part.lower() or term in name.lower():
