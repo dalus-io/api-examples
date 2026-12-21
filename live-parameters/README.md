@@ -120,7 +120,7 @@ To try it on your own model, give it parts labelled `Power subsystem` (with `bat
 python -m unittest discover -s tests -v
 ```
 
-The tests run against [`tests/fake_live_dalus.py`](tests/fake_dalus.py), a small stand-in for the API. The flow was also
+The tests run against [`tests/fake_live_dalus.py`](tests/fake_live_dalus.py), a small stand-in for the API. The flow was also
 run against a real Dalus: that run is the demo above.
 
 ## Safety notes

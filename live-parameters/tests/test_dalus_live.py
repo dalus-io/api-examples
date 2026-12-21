@@ -102,6 +102,34 @@ class LookupTests(FakeTestCase):
         p = self.dalus().parameter(id=self.payload_power, part="Payload")
         self.assertEqual((p.value, p.part), (18, "Payload"))
 
+    def test_a_part_is_found_by_its_label_only_not_by_another_field(self):
+        self.fake.parts[1]["label"] = "Camera"  # Payload renamed
+        self.fake.parts[2].update(label="", name="Payload")  # Avionics with no label but a name
+        with self.assertRaises(dalus_live.NotFound):
+            self.dalus().parameter("power", part="Payload")
+
+    def test_a_malformed_origin_is_a_config_error(self):
+        for url in ("https://[::1", "https://", "https://:443"):
+            with self.subTest(url=url), self.assertRaises(dalus_live.ConfigError):
+                Dalus(url, API_KEY, model="m")
+
+    def test_an_edit_before_the_variables_restarts_after_one_variables_page(self):
+        self.fake.max_page_size = 2
+        reads = []
+        original = dalus_live.Dalus._collection
+
+        def edit_after_parts(dalus, branch_id, name, revision=None):
+            result = original(dalus, branch_id, name, revision)
+            reads.append(name)
+            if name == "parts" and len(reads) == 1:
+                self.fake.set_value(self.payload_power, 60)
+            return result
+
+        dalus_live.Dalus._collection = edit_after_parts
+        self.addCleanup(setattr, dalus_live.Dalus, "_collection", original)
+        self.assertEqual(self.dalus().parameter("power", part="Payload").value, 60)
+        self.assertEqual(len(self.fake.model_reads()), 2 + 1 + 2 + 3)  # parts, 1 variables page, then a full read
+
     def test_a_uuid_names_a_part_by_id_only(self):
         gone = "22222222-2222-4222-8222-222222222222"
         self.fake.parts[2]["label"] = gone  # Avionics relabelled with a deleted part's id
@@ -309,8 +337,8 @@ class SnapshotTests(FakeTestCase):
         reads = []
         original = dalus_live.Dalus._collection
 
-        def swap_owners_after_parts(dalus, branch_id, name):
-            result = original(dalus, branch_id, name)
+        def swap_owners_after_parts(dalus, branch_id, name, revision=None):
+            result = original(dalus, branch_id, name, revision)
             reads.append(name)
             if name == "parts" and reads.count("parts") == 1:
                 # Someone moves the two `power` variables between Payload and Avionics.
@@ -341,8 +369,10 @@ class SnapshotTests(FakeTestCase):
 
     def test_an_empty_page_with_a_next_offset_is_an_error_not_a_loop(self):
         self.fake.empty_page_with_next = True
-        with self.assertRaises(dalus_live.DalusError):
+        with self.assertRaises(dalus_live.DalusError) as caught:
             self.dalus().parameter("power", part="Payload")
+        self.assertIn("stopping instead of looping", str(caught.exception))
+        self.assertEqual(len(self.fake.model_reads()), 1)
 
     def test_a_model_read_without_the_collection_is_an_error(self):
         self.fake.drop_collection_key = True
@@ -387,8 +417,10 @@ class SnapshotTests(FakeTestCase):
     def test_a_server_repeating_next_offset_is_an_error_not_a_loop(self):
         self.fake.max_page_size = 2
         self.fake.stuck_next_offset = True
-        with self.assertRaises(dalus_live.DalusError):
+        with self.assertRaises(dalus_live.DalusError) as caught:
             self.dalus().parameter("power", part="Payload")
+        self.assertIn("stopping instead of looping", str(caught.exception))
+        self.assertEqual(len(self.fake.model_reads()), 1)
 
     def test_a_model_read_without_a_revision_is_an_error(self):
         self.fake.omit_revision = True
@@ -428,9 +460,11 @@ class BranchAndTransportTests(FakeTestCase):
 
     def test_a_503_with_deeply_nested_json_is_retried_then_a_dalus_error(self):
         self.fake.error_body = b"[" * 100000 + b"]" * 100000
-        self.fake.rate_limits = 10
-        with self.assertRaises(dalus_live.ApiError):
+        self.fake.unavailable = 10
+        with self.assertRaises(dalus_live.ApiError) as caught:
             self.dalus().parameter("power", part="Payload")
+        self.assertEqual(caught.exception.status, 503)
+        self.assertEqual(self.slept, [0] * dalus_live.MAX_TRANSIENT_RETRIES)
 
     def test_a_branch_id_that_is_not_valid_text_is_a_dalus_error(self):
         self.fake.branches[0]["branchId"] = "bad\ud800"

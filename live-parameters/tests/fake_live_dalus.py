@@ -33,6 +33,7 @@ class FakeDalus:
         self.max_page_size = 500  # the documented maximum `limit`
         self.edit_after_requests = None  # (n, times): an edit lands after the n-th model read, `times` times
         self.rate_limits = 0  # answer this many requests with 429
+        self.unavailable = 0  # answer this many requests with 503
         self.redirect_to = None
         self.echo_key_in_errors = False  # a broken gateway that quotes the Authorization header back
         self.stuck_next_offset = False
@@ -135,6 +136,9 @@ class FakeDalus:
                     self.wfile.flush()
                     self.close_connection = True
                     return
+                if fake.unavailable > 0:
+                    fake.unavailable -= 1
+                    return self._error(503, "service_unavailable", "Try again", {"Retry-After": "0"})
                 if fake.rate_limits > 0:
                     fake.rate_limits -= 1
                     return self._error(429, "rate_limited", "API rate limit exceeded", {"Retry-After": "0"})

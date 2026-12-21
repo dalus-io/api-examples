@@ -103,6 +103,11 @@ class Client:
         loopback = bool(re.fullmatch(r"http://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?/?", base_url))
         if not base_url.startswith("https://") and not loopback:
             raise ConfigError("DALUS_API_URL must start with https:// (plain http only for localhost), so the key is never sent in clear text.")
+        try:
+            if not urllib.parse.urlsplit(base_url).hostname:
+                raise ValueError("no host")
+        except ValueError as error:
+            raise ConfigError("DALUS_API_URL %r is not a valid origin (%s)." % (base_url, error)) from None
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.sleep = sleep or time.sleep
@@ -326,7 +331,9 @@ class _Snapshot:
                     self.owners.setdefault(var_id, []).append(part["id"])
 
     def label(self, part_id):
-        return str(self.parts[part_id].get("label") or self.parts[part_id].get("name") or part_id)
+        """How a part is shown: its label, or its id when it has none. Lookups match only real labels."""
+        label = self.parts[part_id].get("label")
+        return label if isinstance(label, str) and label else part_id
 
     def describe(self, var_id):
         owners = self.owners.get(var_id)
@@ -385,10 +392,10 @@ class Dalus:
             self.refresh()
         return self._snapshot
 
-    def _collection(self, branch_id, name):
+    def _collection(self, branch_id, name, revision=None):
         """Every element of one collection and the revision it was read at, or None if the branch
-        changed while its pages were read."""
-        items, offset, revision = [], 0, None
+        changed while its pages were read (or is not at `revision`, when given)."""
+        items, offset = [], 0
         query = {"branchId": branch_id, "collections": name, "limit": PAGE_SIZE}
         while True:
             page = self.client.get(model_path(self.model), dict(query, offset=offset))
@@ -397,7 +404,7 @@ class Dalus:
             if revision is None:
                 revision = page["revision"]
             elif page["revision"] != revision:
-                return None, None
+                return None, None  # stop at the first page that shows a change
             found = _list(page["model"], name)
             items.extend(found)
             offset = _next_offset(page, offset, len(found))
@@ -409,8 +416,8 @@ class Dalus:
             parts, parts_revision = self._collection(branch_id, "parts")
             if parts is None:
                 continue
-            variables, revision = self._collection(branch_id, "variables")
-            if variables is not None and revision == parts_revision:
+            variables, revision = self._collection(branch_id, "variables", parts_revision)
+            if variables is not None:
                 return _Snapshot(revision, parts, variables)
         raise DalusError("The model kept changing while it was being read; try again.")
 
@@ -470,7 +477,7 @@ class Dalus:
             if part in snapshot.parts:
                 return part
             raise NotFound("No part with id %r on this branch." % part)
-        labelled = [p for p in snapshot.parts if snapshot.label(p) == part]
+        labelled = [p for p, element in snapshot.parts.items() if element.get("label") == part]
         if part in snapshot.parts:
             if labelled and labelled != [part]:
                 raise AmbiguousName("%r is one part's id and another part's label; pass the other part's id." % part)
