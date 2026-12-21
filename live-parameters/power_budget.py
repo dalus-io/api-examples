@@ -19,7 +19,7 @@ from dalus_live import Dalus, DalusError, _clean, _Redacting
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2
 SECONDS_PER_HOUR = 3600
-TOLERANCE_POINTS = 1e-9  # 30% computed as 30.000000000000004 is still 30%
+RELATIVE_TOLERANCE = 1e-12  # 30% computed as 30.000000000000004 is still 30%; far below any real difference
 
 
 def _points(difference):
@@ -33,14 +33,16 @@ def _side_by_side(dod, limit, margin):
     """The depth of discharge and the limit with the same number of decimals, for the printed pair to
     show the verdict: equal at the limit, below on PASS, above on FAIL. The limit is always printed
     as Dalus holds it (30.00005 stays 30.00005), with more decimals when the comparison needs them."""
-    exponent = decimal.Decimal(repr(limit)).as_tuple().exponent
+    exact = {x: decimal.Decimal(repr(x)) for x in (dod, limit)}  # the shortest decimals that are the float
+    exponent = exact[limit].as_tuple().exponent
     first = max(1, -exponent) if isinstance(exponent, int) else 1
+    fixed = lambda x, digits: format(exact[x], ".%df" % digits)
     if margin == 0:
-        shown = "%.*f" % (first, limit)
+        shown = fixed(limit, first)
         return [shown, shown]
     want = -1 if margin > 0 else 1  # sign of shown dod - shown limit
     for digits in range(first, first + 17):
-        shown = ["%.*f" % (digits, x) for x in (dod, limit)]
+        shown = [fixed(x, digits) for x in (dod, limit)]
         a, b = (float(x) for x in shown)
         if (a > b) - (a < b) == want:
             return shown
@@ -88,7 +90,7 @@ def main(environ=None, out=None):
         return EXIT_ERROR
     out.write("\nEclipse: %g W for %.1f min = %.2f Wh\n" % (load, eclipse / 60, energy))
     margin = max_dod - dod
-    if abs(margin) <= TOLERANCE_POINTS:
+    if abs(margin) <= RELATIVE_TOLERANCE * max(abs(dod), abs(max_dod)):
         margin = 0.0  # float error on a budget exactly at the limit: the verdict and the text both say 0
     shown_dod, shown_limit = _side_by_side(dod, max_dod, margin)
     out.write("Depth of discharge: %s%% of %g Wh (limit %s%%)\n" % (shown_dod, capacity, shown_limit))

@@ -778,11 +778,24 @@ class PowerBudgetTests(FakeTestCase):
         # A tiny limit at zero margin, and a limit with more than 6 significant digits.
         self.assertEqual(power_budget._side_by_side(0.0001234569, 0.000123456, 0.0), ["0.000123456", "0.000123456"])
         self.assertEqual(power_budget._side_by_side(30.00004999, 30.00005, 1e-08), ["30.00004999", "30.00005000"])
+        # The printed limit reads back as the limit itself.
+        tiny = 2.0 ** -24
+        for shown in (power_budget._side_by_side(tiny, tiny, 0.0), power_budget._side_by_side(tiny / 2, tiny, 1e-9)):
+            self.assertEqual(float(shown[1]), tiny, shown)
         # Every exact-limit case from 30.00% to 30.99% shows the two numbers equal.
         for hundredths in range(100):
             limit = 30 + hundredths / 100
             shown = power_budget._side_by_side(limit + 4e-15, limit, 0.0)
             self.assertEqual(shown[0], shown[1], limit)
+
+    def test_a_tiny_limit_overrun_ten_times_over_fails(self):
+        self.fake.set_value(self.capacity, 100)
+        self.fake.set_value(self.max_dod, 1e-10)
+        self.fake.set_value(self.payload_power, 1e-9)
+        self.fake.set_value(self.avionics_power, 0)
+        self.fake.set_value(self.eclipse, 3600)
+        code, out = self.run_budget()
+        self.assertEqual(code, 1, out)
 
     def test_a_non_finite_result_is_an_error(self):
         self.fake.set_value(self.payload_power, 1e308)
