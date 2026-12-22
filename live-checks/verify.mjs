@@ -186,11 +186,13 @@ function evaluate(check, snapshot) {
     // Float noise scales with the numbers that produced a result, not with the result: 0.1 + 0.2 - 0.3 is
     // 5.6e-17, and 18.1 - 18 is 0.1000000000000014. Anything within the allowance counts as exactly 0.
     const magnitude = Math.max(Math.abs(limit), terms.reduce((total, p) => total + Math.abs(p.value), 0), check.op === '==' ? check.tolerance : 0)
+    if (![value, limit, magnitude].every(Number.isFinite)) throw new DalusError('The numbers are too large to compare safely: their sizes add up past the largest number.')
     const noise = RELATIVE_TOLERANCE * magnitude
     let difference = value - limit
     if (Math.abs(difference) <= noise) difference = 0
     let margin = { '<=': -difference, '<': -difference, '>=': difference, '>': difference, '==': check.tolerance - Math.abs(difference) }[check.op]
     if (Math.abs(margin) <= noise) margin = 0
+    if (!Number.isFinite(margin)) throw new DalusError('The margin is too large to be a finite number.')
     const pass = check.op === '<' || check.op === '>' ? margin > 0 : margin >= 0
     row.margin = show(margin === 0 ? 0 : Number(margin.toPrecision(MARGIN_DIGITS)))
     row.verdict = pass ? 'PASS' : 'FAIL'
@@ -204,10 +206,15 @@ function evaluate(check, snapshot) {
 
 // ---- output ------------------------------------------------------------------------------
 
-/** Markdown text: control characters escaped, and every character markdown could act on, '.' and ':'
- * included so a name such as www.example.com or https://… does not become a link. */
-export function escapeMarkdown(text) {
-  return clean(text).replace(/[\\`*_[\](){}<>|~&!$:@#.]/g, '\\$&')
+/**
+ * Text from the model or the checks file as a Markdown code span: nothing in a code span is a link,
+ * emphasis or HTML in any CommonMark or GFM renderer. Backticks become ', and in a table cell | is
+ * written \\|, which GFM reads as | inside the cell.
+ */
+export function markdownCode(text, { inTable = false } = {}) {
+  const inner = clean(text ?? '').replaceAll('`', "'")
+  if (!inner) return ''
+  return '`' + (inTable ? inner.replaceAll('|', '\\|') : inner) + '`'
 }
 
 /** XML text and attribute values; characters XML 1.0 cannot hold are written as \uXXXX. */
@@ -247,23 +254,24 @@ function logText(result) {
 
 export function markdown(result) {
   const failed = count(result.rows, 'ERROR') || result.readError || result.fileProblem ? '⚠️' : count(result.rows, 'FAIL') ? '❌' : '✅'
-  const code = (text) => '`' + clean(text).replaceAll('`', "'") + '`'
+  const code = (text) => markdownCode(text)
+  const cell = (text) => markdownCode(text, { inTable: true })
   const lines = [
-    `### ${failed} Dalus checks: ${escapeMarkdown(totals(result.rows))}`,
+    `### ${failed} Dalus checks: ${totals(result.rows)}`,
     '',
     `model ${code(result.model ?? '(not set)')}, branch ${code(result.branch)}, revision ${code(result.revision ?? '(not read)')}, read ${result.time}`,
     '',
   ]
-  if (result.readError) lines.push(`**Could not read Dalus:** ${escapeMarkdown(result.readError)}`, '')
-  if (result.fileProblem) lines.push(`**${escapeMarkdown(result.checksPath)}:** ${escapeMarkdown(result.fileProblem)}`, '')
+  if (result.readError) lines.push(`**Could not read Dalus:** ${code(result.readError)}`, '')
+  if (result.fileProblem) lines.push(`**Checks file** ${code(result.checksPath)}: ${code(result.fileProblem)}`, '')
   if (result.rows.length) {
     lines.push('| Check | Title | Value | Op | Limit | Verdict | Margin |', '|---|---|---|---|---|---|---|')
     for (const r of result.rows) {
-      lines.push(`| ${[r.id, r.title, r.value, r.op].map((x) => escapeMarkdown(x ?? '')).join(' | ')} | ${escapeMarkdown(r.limit ?? '')} | ${VERDICT_MARK[r.verdict]} | ${escapeMarkdown(r.margin ?? '')} |`)
+      lines.push(`| ${[r.id, r.title, r.value, r.op, r.limit].map(cell).join(' | ')} | ${VERDICT_MARK[r.verdict]} | ${cell(r.margin)} |`)
     }
-    const notes = result.rows.filter((r) => r.message).map((r) => `- **${escapeMarkdown(r.id)}** ${r.verdict}: ${escapeMarkdown(r.message)}`)
+    const notes = result.rows.filter((r) => r.message).map((r) => `- ${code(r.id)} ${r.verdict}: ${code(r.message)}`)
     if (notes.length) lines.push('', ...notes)
-    const inputs = result.rows.flatMap((r) => r.inputs.map((p) => `- ${escapeMarkdown(r.id)}: ${escapeMarkdown(inputLine(p))}`))
+    const inputs = result.rows.flatMap((r) => r.inputs.map((p) => `- ${code(r.id)}: ${code(inputLine(p))}`))
     if (inputs.length) lines.push('', '<details><summary>Values read from Dalus</summary>', '', ...inputs, '', '</details>')
   }
   return lines.join('\n') + '\n\n'
@@ -279,11 +287,13 @@ export function junit(result) {
   lines.push('    </properties>')
   const names = new Set()
   for (const [i, r] of rows.entries()) {
-    let name = r.title ? `${r.id}: ${r.title}` : r.id
-    if (names.has(name)) name += ` (#${i + 1})` // a repeated id; CI test reports would merge two testcases of one name
+    // Unique by construction: CI test reports merge testcases of one name, so append (#n) until unused.
+    const base = r.title ? `${r.id}: ${r.title}` : r.id
+    let name = base
+    for (let n = i + 1; names.has(name); n += 1) name = `${base} (#${n})`
     names.add(name)
     const compared = r.margin === undefined ? null : `requires value ${r.op} limit; value ${r.value}, limit ${r.limit}, margin ${r.margin}`
-    const body = [compared, ...r.inputs.map(inputLine)].filter(Boolean).map(escapeXml).join('\n')
+    const body = [r.message, compared, ...r.inputs.map(inputLine)].filter(Boolean).map(escapeXml).join('\n') // the reason first
     if (r.verdict === 'PASS') {
       lines.push(`    <testcase${attrs({ classname: 'dalus.checks', name, time: 0 })}>`, `      <system-out>${body}</system-out>`, '    </testcase>')
     } else {
@@ -317,7 +327,14 @@ export async function main(argv = process.argv.slice(2), { env = process.env, wr
 
   let parsed
   try {
-    parsed = parseChecks(await readFile(paths.checks, 'utf8'))
+    const bytes = await readFile(paths.checks)
+    let text
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    } catch {
+      text = null
+    }
+    parsed = text === null ? { problem: 'the checks file is not valid UTF-8', checks: [] } : parseChecks(text)
   } catch (error) {
     parsed = { problem: `cannot read the checks file: ${error.message}`, checks: [] }
   }

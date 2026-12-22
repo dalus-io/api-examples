@@ -105,8 +105,7 @@ export class Client {
       url += '?' + params
     }
     const remaining = deadline - Date.now()
-    const readTooLong = () => new DalusError(`Reading the model took more than ${this.readDeadlineMs / 1000} seconds; stopping.`)
-    if (remaining <= 0) throw readTooLong()
+    if (remaining <= 0) throw this.readTooLong()
     const signal = AbortSignal.timeout(Math.min(this.responseDeadlineMs, remaining)) // covers the headers and the whole body
     let response, raw
     try {
@@ -119,28 +118,35 @@ export class Client {
         await response.body?.cancel()
         throw new ConfigError(`${this.baseUrl} answered with a redirect (${response.status}) to ${JSON.stringify(clean(response.headers.get('location') ?? ''))}. Set DALUS_API_URL to the final https origin.`)
       }
-      raw = await response.text()
+      raw = new Uint8Array(await response.arrayBuffer())
     } catch (error) {
       if (error instanceof DalusError) throw error
       if (signal.aborted) {
-        if (remaining < this.responseDeadlineMs) throw readTooLong()
+        if (remaining < this.responseDeadlineMs) throw this.readTooLong()
         throw new DalusError(`Dalus took more than ${this.responseDeadlineMs / 1000} seconds to send one response; stopping.`)
       }
-      if (response && !response.ok) raw = '' // the error body was cut short; the status still says what happened
+      if (response && !response.ok) raw = new Uint8Array() // the error body was cut short; the status still says what happened
       else throw new DalusError(mask(`Could not reach ${this.baseUrl}: ${error.cause?.message ?? error.message}`, this.apiKey))
     }
     if (!response.ok) {
+      const text = new TextDecoder().decode(raw) // only read for its message, so lenient
       let body
       try {
-        body = JSON.parse(raw)
+        body = JSON.parse(text)
       } catch {
-        body = { message: mask(raw, this.apiKey).slice(0, 200) } // masked before it is cut, or a cut key would show
+        body = { message: mask(text, this.apiKey).slice(0, 200) } // masked before it is cut, or a cut key would show
       }
       throw new ApiError(response.status, body, this.apiKey, response.headers.get('retry-after'))
     }
+    let text
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(raw)
+    } catch {
+      throw new DalusError('Dalus sent a response that is not valid UTF-8')
+    }
     let body
     try {
-      body = JSON.parse(raw)
+      body = JSON.parse(text)
     } catch (error) {
       throw new DalusError(`Dalus sent a response that is not JSON: ${error.message}`)
     }
@@ -149,14 +155,20 @@ export class Client {
     return body
   }
 
-  /** Reads change nothing, so 429 and 503 are retried after Retry-After. */
-  async get(path, query, deadline) {
+  readTooLong() {
+    return new DalusError(`Reading the model took more than ${this.readDeadlineMs / 1000} seconds; stopping.`)
+  }
+
+  /** Reads change nothing, so 429 and 503 are retried after Retry-After, unless the wait would pass the deadline. */
+  async get(path, query, deadline = Infinity) {
     for (let attempt = 0; ; attempt += 1) {
       try {
         return await this.request(path, query, deadline)
       } catch (error) {
         if (!(error instanceof ApiError) || ![429, 503].includes(error.status) || attempt === MAX_TRANSIENT_RETRIES) throw error
-        await this.sleep(retryAfter(error.retryAfter))
+        const seconds = retryAfter(error.retryAfter)
+        if (Date.now() + seconds * 1000 >= deadline) throw this.readTooLong()
+        await this.sleep(seconds)
       }
     }
   }
@@ -167,7 +179,7 @@ export class Client {
     for (let offset = 0; offset !== null; ) {
       const page = await this.get(path, { ...query, offset }, deadline)
       const found = list(page, key)
-      items.push(...found)
+      for (const item of found) items.push(item) // a spread of a huge page would overflow the call stack
       offset = nextOffset(page, offset, found.length)
     }
     return items
@@ -229,6 +241,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export async function resolveBranch(client, model, branch, deadline) {
   const branches = await client.pages(modelPath(model) + '/branches', {}, 'branches', deadline)
   if (!branches.every((b) => typeof b.branchId === 'string' && (b.slug === undefined || typeof b.slug === 'string'))) throw new DalusError('Dalus sent a branch whose branchId or slug is not text')
+  if (new Set(branches.map((b) => b.branchId)).size !== branches.length) throw new DalusError('Dalus sent a branchId more than once')
   const ids = (match) => new Set(branches.filter(match).map((b) => b.branchId))
   const byId = ids((b) => b.branchId.toLowerCase() === branch.toLowerCase())
   const bySlug = ids((b) => b.slug === branch)
@@ -261,7 +274,9 @@ function plainValue(variable) {
 /** A number as text: up to 15 significant digits, so float noise such as 3.6000000000000005 reads
  * 3.6 while two values more than one part in 10^12 apart still read differently. */
 export function showNumber(value) {
-  return Number.isFinite(value) ? String(Number(value.toPrecision(15))) : String(value)
+  if (!Number.isFinite(value)) return String(value)
+  const rounded = Number(value.toPrecision(15))
+  return String(Number.isFinite(rounded) ? rounded : value) // the largest doubles round up past the largest double
 }
 
 function showValue(value) {
@@ -296,7 +311,7 @@ export class Snapshot {
     this.variables = new Map(variables.map((v) => [v.id, v]))
     this.owners = new Map() // variable id -> ids of the parts that own it
     for (const part of parts) {
-      const attributeIds = part.attributeIds ?? []
+      const attributeIds = 'attributeIds' in part ? part.attributeIds : [] // absent is none; null is not a list
       if (!Array.isArray(attributeIds) || !attributeIds.every((a) => typeof a === 'string')) {
         throw new DalusError(`Dalus sent part ${part.id} with attributeIds that are not a list of ids`)
       }
@@ -461,7 +476,8 @@ export class Dalus {
       revision ??= page.revision
       if (page.revision !== revision) return null // the branch changed: stop at the first page that shows it
       const found = list(page.model, name)
-      items.push(...found)
+      if (found.length > PAGE_SIZE) throw new DalusError(`Dalus sent ${found.length} ${name} on one page, more than the ${PAGE_SIZE} asked for; stopping.`)
+      for (const item of found) items.push(item)
       offset = nextOffset(page, offset, found.length)
     }
     return { items, revision }

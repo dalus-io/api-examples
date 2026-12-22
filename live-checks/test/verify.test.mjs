@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
-import { escapeMarkdown, escapeXml, main, parseChecks } from '../verify.mjs'
+import { escapeXml, main, markdownCode, parseChecks } from '../verify.mjs'
 import { API_KEY, FakeDalus, cubesat } from './fake-dalus.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -63,6 +63,9 @@ async function verify(checks, { extra = {}, argv = [] } = {}) {
   const read = (path) => readFile(path, 'utf8').catch(() => null)
   return { code, log, report: await read(join(dir, 'report.md')), junit: await read(join(dir, 'out', 'junit.xml')) }
 }
+
+/** The report with every code span removed: what a renderer could still turn into a link. */
+const outsideCode = (md) => md.replace(/`[^`\n]*`/g, '')
 
 const verdictOf = (log, id) => new RegExp(`^${id} .*\\b(PASS|FAIL|ERROR)\\b`, 'm').exec(log)?.[1]
 
@@ -139,6 +142,17 @@ describe('floating point at the limit', () => {
     }
   })
 
+  test('terms whose sizes overflow are an ERROR, never a PASS on an infinite allowance', async () => {
+    const part = fake.addPart('Huge')
+    fake.addVariable('up', 1.5e308, 'watt', null, part)
+    fake.addVariable('down', -1e308, 'watt', null, part)
+    const check = { id: 'BIG', title: 'Huge', value: { sum: [ref('Huge', 'up', 'watt'), ref('Huge', 'down', 'watt')] }, op: '<=', limit: { number: 36, unit: 'watt' } }
+    const { code, log } = await verify({ checks: [check] })
+    assert.equal(code, 2, log)
+    assert.equal(verdictOf(log, 'BIG'), 'ERROR')
+    assert.match(log, /too large/)
+  })
+
   test('== exactly at the tolerance passes, and the tolerance is shown', async () => {
     ledger()
     const { log, report } = await verify({
@@ -149,7 +163,7 @@ describe('floating point at the limit', () => {
     })
     assert.match(log, /^EQ18 .*18 watt +== ±0\.1 +18\.1 watt +PASS +0 watt$/m)
     assert.match(log, /^EQ1 .*PASS +0$/m)
-    assert.match(report, /\| == ±0\\\.1 \|/)
+    assert.match(report, /\| `== ±0\.1` \|/)
   })
 })
 
@@ -209,7 +223,8 @@ describe('never PASS on a value it cannot trust', () => {
     assert.equal(code, 2)
     assert.match(log, /could not read Dalus: 503 service_unavailable/)
     for (const id of ['PWR-01', 'MASS-01']) assert.equal(verdictOf(log, id), 'ERROR')
-    assert.match(report, /503 service\\_unavailable/)
+    assert.match(report, /`[^`]*503 service_unavailable[^`]*`/)
+    assert.match(junit, /<error message="could not read Dalus: [^"]*" type="ERROR">could not read Dalus: 503 service_unavailable/)
     assert.match(junit, /errors="4"/)
   })
 
@@ -248,6 +263,20 @@ describe('the checks file', () => {
       assert.match(report, pattern)
       assert.match(junit, /errors="1"/)
     }
+    assert.equal(fake.requests.length, 0)
+  })
+
+  test('a checks file that is not valid UTF-8 stops the run', async () => {
+    const text = JSON.stringify({ checks: [massCheck({ title: 'Total mass XX' })] })
+    const bytes = Buffer.from(text)
+    const at = bytes.indexOf('XX')
+    bytes[at] = 0xff
+    bytes[at + 1] = 0xfe
+    await writeFile(join(dir, 'checks.json'), bytes)
+    let log = ''
+    const code = await main(['--checks', join(dir, 'checks.json'), '--report', join(dir, 'r.md'), '--junit', join(dir, 'j.xml')], { env: env(), write: (t) => (log += t), now: () => NOW })
+    assert.equal(code, 2)
+    assert.match(log, /not valid UTF-8/)
     assert.equal(fake.requests.length, 0)
   })
 
@@ -326,7 +355,7 @@ describe('outputs', () => {
     const { report } = await verify()
     assert.match(report, new RegExp(`model \`${fake.modelId}\`, branch \`main\`, revision \`${fake.revision()}\`, read 2026-12-22T10:00:00.000Z`))
     assert.match(report, /^\| Check \| Title \| Value \| Op \| Limit \| Verdict \| Margin \|$/m)
-    assert.match(report, /^\| PWR-02 \| Sunlit load within the solar array output \| 39 watt \| \\<= \| 36 watt \| ❌ FAIL \| -3 watt \|$/m)
+    assert.match(report, /^\| `PWR-02` \| `Sunlit load within the solar array output` \| `39 watt` \| `<=` \| `36 watt` \| ❌ FAIL \| `-3 watt` \|$/m)
     assert.match(report, /Payload \/ power = 30 watt/)
   })
 
@@ -342,7 +371,8 @@ describe('outputs', () => {
     fake.variables.get(ids.dataVolume).valueStatus = 'stale'
     const { junit, log, report } = await verify()
     for (const text of [junit, log, report]) assert.doesNotMatch(text, /undefined|null/)
-    assert.match(junit, /requires value &lt;= limit; value 39 watt, limit 36 watt, margin -3 watt/)
+    assert.match(junit, /<failure message="([^"]*)" type="FAIL">\1\nrequires value &lt;= limit; value 39 watt, limit 36 watt, margin -3 watt/)
+    assert.match(junit, /<error message="([^"]*)" type="ERROR">\1\n/)
     assert.match(junit, /^<\?xml version="1.0" encoding="UTF-8"\?>/)
     assert.match(junit, /<testsuite name="Dalus checks" tests="4" failures="1" errors="1" skipped="0" timestamp="2026-12-22T10:00:00.000Z">/)
     assert.equal(junit.match(/<testcase /g).length, 4)
@@ -358,11 +388,28 @@ describe('outputs', () => {
     assert.equal(new Set(names).size, 2)
   })
 
-  test('a label that looks like a web address does not become a link in the report', async () => {
-    fake.parts.find((p) => p.label === 'Launch').label = 'www.example.com'
-    const { report } = await verify({ checks: [massCheck({ limit: ref('www.example.com', 'max_mass', 'gram', 'kilo') })] })
-    assert.ok(report.includes('www\\.example\\.com'))
-    assert.ok(!report.includes('www.example.com'))
+  test('JUnit names are unique even when an appended number is itself taken', async () => {
+    const checks = [massCheck({ id: 'A', title: 'B: C: D (#3)' }), massCheck({ id: 'A: B', title: 'C: D' }), massCheck({ id: 'A: B: C', title: 'D' })]
+    const { junit } = await verify({ checks })
+    const names = [...junit.matchAll(/<testcase classname="dalus\.checks" name="([^"]*)"/g)].map((m) => m[1])
+    assert.equal(names.length, 3)
+    assert.equal(new Set(names).size, 3, names.join(' / '))
+  })
+
+  test('text from the model or the checks file is never outside a code span, so no renderer can link it', async () => {
+    const web = 'www.example.com https://x.example user@example.com'
+    fake.parts.find((p) => p.label === 'Launch').label = web
+    fake.variables.get(ids.maxMass).name = 'max_mass.example.net'
+    const checks = [
+      massCheck({ title: 'see www.example.com', limit: ref(web, 'max_mass.example.net', 'gram', 'kilo') }),
+      massCheck({ id: 'NOPE', title: 'x', limit: ref('www.nowhere.example', 'max_mass', 'gram', 'kilo') }),
+    ]
+    const { report, log } = await verify({ checks })
+    assert.equal(verdictOf(log, 'MASS-01'), 'PASS')
+    assert.equal(verdictOf(log, 'NOPE'), 'ERROR')
+    assert.match(report, /www\.example\.com/)
+    assert.match(report, /www\.nowhere\.example/)
+    assert.doesNotMatch(outsideCode(report), /example|nowhere/)
   })
 
   test('names from the model are escaped in markdown, XML and the log', async () => {
@@ -371,14 +418,17 @@ describe('outputs', () => {
     fake.variables.get(ids.maxMass).valueStatus = 'stale'
     const { log, report, junit } = await verify({ checks: [massCheck({ title: 'T | <b>', limit: ref(evil, 'max_mass', 'gram', 'kilo') })] })
     assert.ok(!log.includes('\u001b') && !report.includes('\u001b') && !junit.includes('\u001b'))
-    assert.ok(report.includes('T \\| \\<b\\>'))
-    assert.ok(report.includes('a\\|b \\<script\\>\\&\\\\u000a\\\\u001b\\[31m\\*x\\*'))
+    assert.ok(report.includes('| `T \\| <b>` |'))
+    assert.ok(report.includes('a|b <script>&\\u000a\\u001b[31m*x*'))
+    assert.doesNotMatch(outsideCode(report), /script|<b>/)
     assert.ok(junit.includes('a|b &lt;script&gt;&amp;\\u000a\\u001b[31m*x*'))
-    assert.ok(!report.split('\n').some((line) => line.startsWith('| MASS-01') && line.split(/(?<!\\)\|/).length !== 9))
+    assert.ok(!report.split('\n').some((line) => line.startsWith('| `MASS-01`') && line.split(/(?<!\\)\|/).length !== 9))
   })
 
   test('escaping helpers', () => {
-    assert.equal(escapeMarkdown('a_b|c`d'), 'a\\_b\\|c\\`d')
+    assert.equal(markdownCode('a_b|c`d'), "`a_b|c'd`")
+    assert.equal(markdownCode('a|b', { inTable: true }), '`a\\|b`')
+    assert.equal(markdownCode(''), '')
     assert.equal(escapeXml('<"\'&>\u0000\ufffe'), '&lt;&quot;&apos;&amp;&gt;\\u0000\\ufffe')
   })
 

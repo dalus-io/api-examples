@@ -177,12 +177,15 @@ code, and the escaping of the outputs.
 - The key goes only to `https://` origins (plain `http://` only for `localhost`), and redirects are refused, so
   the key never reaches another host. It is masked as `***` in the log, the report, the JUnit file and the job
   summary.
-- Names, labels and messages from the model are escaped: control characters in the log, Markdown in the report and
-  XML in the JUnit file, so a part label cannot break the table or add a link (`.` and `:` are escaped too, so
-  `www.example.com` stays text).
-- 429 and 503 answers are retried up to three times after `Retry-After` (at most 60 seconds). One response that
+- Names, labels, values and messages from the model, and the ids and titles from `checks.json`, have their control
+  characters escaped everywhere. In the report each one is a Markdown code span (a backtick in it becomes `'`), which a CommonMark or GitHub Flavored Markdown renderer never turns
+  into a link, emphasis or HTML, so a part label such as `www.example.com` stays text and cannot break the table.
+  In the JUnit file they are XML-escaped.
+- 429 and 503 answers are retried up to three times after `Retry-After` (at most 60 seconds), unless the wait
+  would pass the read's deadline, which then stops it at once. One response that
   takes longer than five minutes in total is abandoned, and so is one read of the model (the branch listing and
   every page and retry of the parts and the variables) that takes longer than ten minutes, so a server that
   trickles bytes or names a next page forever cannot hold the job.
-- The read is strict. Pages must follow each other exactly, an empty later page or a repeated id is an error, and a
-  model that keeps changing after four reads is an error rather than a half-read result.
+- The read is strict. Responses must be valid UTF-8 JSON, pages must follow each other exactly and hold no more than
+  the 500 elements asked for, an empty later page or a repeated id is an error, and a model that keeps changing
+  after four reads is an error rather than a half-read result. The checks file must be valid UTF-8 too.

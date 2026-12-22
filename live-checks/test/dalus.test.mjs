@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'node:test'
 
-import { AmbiguousName, ApiError, ConfigError, Dalus, DalusError, NotFound, StaleValue, UnitMismatch, clean, main } from '../lib/dalus.mjs'
+import { AmbiguousName, ApiError, ConfigError, Dalus, DalusError, NotFound, StaleValue, UnitMismatch, clean, main, showNumber } from '../lib/dalus.mjs'
 import { API_KEY, FakeDalus, cubesat } from './fake-dalus.mjs'
 
 let fake, ids, slept
@@ -305,6 +305,43 @@ describe('branch and transport', () => {
     const { code, out } = await cli(['models'])
     assert.equal(code, 2)
     assert.match(out, /^error: .*name/)
+  })
+
+  test('a branch listing with one branchId twice is an error', async () => {
+    fake.branches.push({ ...fake.branches[0], slug: 'copy' })
+    await assert.rejects(read(), (e) => e instanceof DalusError && /branchId more than once/.test(e.message))
+  })
+
+  test('a Retry-After that would pass the read deadline stops now instead of sleeping', async () => {
+    fake.rateLimits = 1
+    fake.retryAfter = '30'
+    await assert.rejects(read({ readDeadlineMs: 1000 }), /reading the model took more than 1 seconds/i)
+    assert.deepEqual(slept, [])
+  })
+
+  test('a response that is not valid UTF-8 is an error', async () => {
+    fake.rawBody = Buffer.from([0x7b, 0x22, 0xff, 0x22, 0x3a, 0x31, 0x7d]) // {"\xff":1}
+    await assert.rejects(read(), (e) => e instanceof DalusError && /UTF-8/.test(e.message))
+  })
+
+  test('a page holding more elements than the limit asked for is an error', async () => {
+    for (let i = 0; i < 500; i += 1) fake.addPart(`extra ${i}`)
+    fake.ignoreLimit = true
+    await assert.rejects(read(), (e) => e instanceof DalusError && /more than the 500/.test(e.message))
+  })
+
+  test('attributeIds may be absent, but null is an error', async () => {
+    fake.addVariable('loose', 1)
+    delete fake.parts[5].attributeIds
+    assert.equal((await read()).parameter({ name: 'loose' }).value, 1)
+    fake.parts[0].attributeIds = null
+    await assert.rejects(read(), (e) => e instanceof DalusError && /attributeIds/.test(e.message))
+  })
+
+  test('showNumber keeps the largest double instead of rounding it to Infinity', () => {
+    assert.equal(showNumber(Number.MAX_VALUE), String(Number.MAX_VALUE))
+    assert.equal(showNumber(-Number.MAX_VALUE), String(-Number.MAX_VALUE))
+    assert.equal(showNumber(3.6000000000000005), '3.6')
   })
 
   test('a redirect is refused and the key does not follow it', async () => {

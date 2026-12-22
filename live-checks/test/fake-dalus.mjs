@@ -43,6 +43,7 @@ export class FakeDalus {
     this.rawErrorBody = null // send this text as every error body
     this.endlessPages = false // every model read names a next page, forever
     this.modelName = 'Cubesat bus'
+    this.ignoreLimit = false // a broken server: one page holds every element, past the limit asked for
   }
 
   addPart(label, id = randomUUID()) {
@@ -147,7 +148,7 @@ export class FakeDalus {
       if (limit > 500) return this.error(req, res, 400, 'invalid_request', 'limit is at most 500')
       const items = collection === 'parts' ? (this.branchParts[query.branchId] ?? this.parts) : [...this.variables.values()]
       const offset = Number(query.offset ?? 0)
-      const size = Math.min(limit, this.maxPageSize)
+      const size = this.ignoreLimit ? Infinity : Math.min(limit, this.maxPageSize)
       let body = { revision: this.revision(), model: { [collection]: items.slice(offset, offset + size) } }
       if (offset + size < items.length) body.nextOffset = offset + size + this.skipOnNextOffset
       if (this.emptyLastPage && offset > 0) {
