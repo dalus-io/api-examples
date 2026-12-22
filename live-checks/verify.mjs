@@ -197,7 +197,7 @@ function evaluate(check, snapshot) {
     row.limit = show(limit)
     // Float noise scales with the numbers that produced a result, not with the result: 0.1 + 0.2 - 0.3 is
     // 5.6e-17, and 18.1 - 18 is 0.1000000000000014. Anything within the allowance counts as exactly 0.
-    const magnitude = Math.max(Math.abs(limit), terms.reduce((total, p) => total + Math.abs(p.value), 0), check.op === '==' ? check.tolerance : 0)
+    const magnitude = Math.max(Math.abs(limit), compensatedSum(terms.map((p) => Math.abs(p.value))), check.op === '==' ? check.tolerance : 0)
     if (![value, limit, magnitude].every(Number.isFinite)) throw new DalusError('The numbers are too large to compare safely: their sizes add up past the largest number.')
     const noise = RELATIVE_TOLERANCE * magnitude
     let difference = value - limit
@@ -387,20 +387,22 @@ export async function main(argv = process.argv.slice(2), { env = process.env, wr
   out(logText(result))
   const report = markdown(result)
   const outputs = [
-    [paths.report, () => writeFile(paths.report, report)],
-    [paths.junit, () => writeFile(paths.junit, junit(result))],
-    ...(env.GITHUB_STEP_SUMMARY ? [[env.GITHUB_STEP_SUMMARY, () => appendFile(env.GITHUB_STEP_SUMMARY, report)]] : []),
+    [paths.report, () => writeFile(paths.report, report), 'report'],
+    [paths.junit, () => writeFile(paths.junit, junit(result)), 'JUnit'],
+    ...(env.GITHUB_STEP_SUMMARY ? [[env.GITHUB_STEP_SUMMARY, () => appendFile(env.GITHUB_STEP_SUMMARY, report), 'job summary']] : []),
   ]
-  for (const [path, save] of outputs) {
+  const written = []
+  for (const [path, save, name] of outputs) {
     try {
       await mkdir(dirname(path), { recursive: true })
       await save()
+      written.push(`${name} ${text(path)}`)
     } catch (error) {
       out(`error: cannot write ${text(path)}: ${text(error.message)}\n`)
       code = EXIT_ERROR
     }
   }
-  out(`report ${text(paths.report)}, JUnit ${text(paths.junit)}${env.GITHUB_STEP_SUMMARY ? ', job summary' : ''}\n`)
+  out(written.length ? `wrote ${written.join(', ')}\n` : 'wrote nothing\n')
   return code
 }
 

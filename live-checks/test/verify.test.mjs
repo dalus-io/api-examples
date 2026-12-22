@@ -154,6 +154,15 @@ describe('floating point at the limit', () => {
     assert.equal(row('FWD'), row('REV'))
   })
 
+  test('the order of the terms never changes the noise allowance either', async () => {
+    const part = fake.addPart('Tiny')
+    const names = ['a', 'b', 'c', 'd']
+    for (const [name, value] of [['a', 1.2], ['b', 0.1], ['c', -0.1], ['d', -1.2]]) fake.addVariable(name, value, 'watt', null, part)
+    const at = (id, order) => ({ id, title: 'Tiny', value: { sum: order.map((n) => ref('Tiny', n, 'watt')) }, op: '<', limit: { number: 2.6e-12, unit: 'watt' } })
+    const { log } = await verify({ checks: [at('ONE', ['a', 'b', 'c', 'd']), at('TWO', ['b', 'c', 'a', 'd'])] })
+    assert.equal(verdictOf(log, 'ONE'), verdictOf(log, 'TWO'), log)
+  })
+
   test('terms whose sizes overflow are an ERROR, never a PASS on an infinite allowance', async () => {
     const part = fake.addPart('Huge')
     fake.addVariable('up', 1.5e308, 'watt', null, part)
@@ -513,6 +522,7 @@ describe('outputs', () => {
     const code = await main(['--checks', EXAMPLE, '--report', join(dir), '--junit', join(dir, 'j.xml')], { env: env(), write: (t) => (log += t), now: () => NOW })
     assert.equal(code, 2)
     assert.match(log, /cannot write/)
+    assert.match(log, /^wrote JUnit .*j\.xml$/m) // only what was written is listed
   })
 
   test('an unknown flag is an error', async () => {
