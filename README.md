@@ -10,6 +10,8 @@ Working examples for the [Dalus](https://dalus.io) public API (v1, alpha).
 
 [![live-parameters demo](live-parameters/docs/demo.gif)](live-parameters)
 
+[![live-checks demo](live-checks/docs/demo.gif)](live-checks)
+
 [![parameter-sync demo](parameter-sync/docs/demo.gif)](parameter-sync)
 
 The API reference for your instance is at `<your Dalus origin>/api/v1/docs`, for example

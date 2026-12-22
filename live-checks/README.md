@@ -13,7 +13,10 @@ It is Node 20 or later with no dependencies: [`lib/dalus.mjs`](lib/dalus.mjs) re
 [`verify.mjs`](verify.mjs) runs the checks in [`checks.json`](checks.json). It uses the Dalus public API (v1,
 alpha) and only reads.
 
-<!-- Demo: docs/demo.gif (to be recorded) -->
+![A real run: every check passes with the values in Dalus, an engineer raises the payload mass in Dalus, and the next CI run fails the mass check with no change to the code](docs/demo.gif)
+
+A real run against a local Dalus ([MP4](docs/demo.mp4)): the checks pass, the payload mass goes up in Dalus, the next
+run fails `MASS-01` and exits 1, and the same run's job summary shows the table on the CI page.
 
 ## 1. Before you start
 
@@ -37,7 +40,7 @@ $ npm run list -- --search power
 # branch main, revision 6f1c…
 Avionics / power = 9 watt
 Payload / power = 18 watt
-Power subsystem / eclipse_depth_of_discharge = 13.125 percentage
+Power subsystem / eclipse_depth_of_discharge = 13.1 percentage
 Power subsystem / max_depth_of_discharge = 30 percentage
 Power subsystem / solar_array_power = 36 watt
 ```
@@ -84,19 +87,24 @@ one key twice in an object (JSON would keep only the last) stops the run.
 ## 4. Run it
 
 ```console
-$ npm run verify
-Dalus checks: model 3f2a…, branch main, revision 6f1c…
+$ npm run -s verify
+Dalus checks: model 307edbd9-…, branch main, revision cc4cfce5…
 4 checks from checks.json
 
-CHECK    TITLE                                                      VALUE              OP  LIMIT          VERDICT  MARGIN
-PWR-01   Eclipse depth of discharge stays within the battery limit  13.125 percentage  <=  30 percentage  PASS     16.875 percentage
-PWR-02   Sunlit load within the solar array output                  39 watt            <=  36 watt        FAIL     -3 watt
-MASS-01  Total mass under the launch allowance                      3.6 kilo gram      <=  4 kilo gram    PASS     0.4 kilo gram
-DATA-01  Daily downlink carries a day of payload data               1200 mega byte     >=  850 mega byte  PASS     350 mega byte
+CHECK    TITLE                                                      VALUE            OP  LIMIT           VERDICT  MARGIN
+PWR-01   Eclipse depth of discharge stays within the battery limit  13.1 percentage  <=  30 percentage   PASS     16.9 percentage
+PWR-02   Sunlit load within the solar array output                  27 watt          <=  36 watt         PASS     9 watt
+MASS-01  Total mass under the launch allowance                      4.2 kilo gram    <=  4 kilo gram     FAIL     -0.2 kilo gram
+DATA-01  Daily downlink carries a day of payload data               1200 mega byte   >=  850 mega byte   PASS     350 mega byte
 
-FAIL PWR-02: 39 watt is not <= 36 watt (margin -3 watt)
-  PWR-02  Payload / power = 30 watt
-  PWR-02  Avionics / power = 9 watt
+  PWR-01  Power subsystem / eclipse_depth_of_discharge = 13.1 percentage
+  …
+FAIL MASS-01: 4.2 kilo gram is not <= 4 kilo gram (margin -0.2 kilo gram)
+  MASS-01  Structure / mass = 0.9 kilo gram
+  MASS-01  Power subsystem / mass = 1.1 kilo gram
+  MASS-01  Payload / mass = 1.8 kilo gram
+  MASS-01  Avionics / mass = 0.4 kilo gram
+  MASS-01  Launch / max_mass = 4 kilo gram
   …
 
 4 checks: 3 passed, 1 failed, 0 errors
