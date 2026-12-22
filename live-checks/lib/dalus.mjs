@@ -21,6 +21,7 @@ const DEFAULT_RETRY_AFTER_SECONDS = 5
 const MAX_TRANSIENT_RETRIES = 3
 const MAX_READ_ATTEMPTS = 4 // the first read and up to 3 restarts
 const RESPONSE_DEADLINE_MS = 300_000 // the longest a whole response may take, however it trickles in
+const READ_DEADLINE_MS = 600_000 // the longest one read of the model may take: every page and retry together
 const MAX_JSON_DEPTH = 64 // far deeper than any Dalus response
 const MAX_VALUE_DEPTH = 32 // arrays inside arrays; deeper than any parameter
 const NON_FINITE = { Infinity: Infinity, '-Infinity': -Infinity, NaN: NaN }
@@ -80,7 +81,7 @@ function isOrigin(url) {
 const sleepSeconds = (seconds) => new Promise((resolve) => setTimeout(resolve, seconds * 1000))
 
 export class Client {
-  constructor({ url, apiKey, sleep = sleepSeconds, responseDeadlineMs = RESPONSE_DEADLINE_MS }) {
+  constructor({ url, apiKey, sleep = sleepSeconds, responseDeadlineMs = RESPONSE_DEADLINE_MS, readDeadlineMs = READ_DEADLINE_MS }) {
     if (!url || !apiKey) throw new ConfigError('Set DALUS_API_URL and DALUS_API_KEY.')
     if (!KEY_TEXT.test(apiKey)) throw new ConfigError('DALUS_API_KEY contains spaces, line breaks or other characters a key cannot have. Copy it again.')
     if (!url.startsWith('https://') && !LOOPBACK.test(url)) {
@@ -93,16 +94,20 @@ export class Client {
     this.apiKey = apiKey
     this.sleep = sleep
     this.responseDeadlineMs = responseDeadlineMs
+    this.readDeadlineMs = readDeadlineMs
   }
 
-  async request(path, query) {
+  async request(path, query, deadline = Infinity) {
     let url = this.baseUrl + path
     if (query) {
       const params = new URLSearchParams()
       for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== null) params.set(key, String(value))
       url += '?' + params
     }
-    const signal = AbortSignal.timeout(this.responseDeadlineMs) // covers the headers and the whole body
+    const remaining = deadline - Date.now()
+    const readTooLong = () => new DalusError(`Reading the model took more than ${this.readDeadlineMs / 1000} seconds; stopping.`)
+    if (remaining <= 0) throw readTooLong()
+    const signal = AbortSignal.timeout(Math.min(this.responseDeadlineMs, remaining)) // covers the headers and the whole body
     let response, raw
     try {
       response = await fetch(url, {
@@ -117,7 +122,10 @@ export class Client {
       raw = await response.text()
     } catch (error) {
       if (error instanceof DalusError) throw error
-      if (signal.aborted) throw new DalusError(`Dalus took more than ${this.responseDeadlineMs / 1000} seconds to send one response; stopping.`)
+      if (signal.aborted) {
+        if (remaining < this.responseDeadlineMs) throw readTooLong()
+        throw new DalusError(`Dalus took more than ${this.responseDeadlineMs / 1000} seconds to send one response; stopping.`)
+      }
       if (response && !response.ok) raw = '' // the error body was cut short; the status still says what happened
       else throw new DalusError(mask(`Could not reach ${this.baseUrl}: ${error.cause?.message ?? error.message}`, this.apiKey))
     }
@@ -126,7 +134,7 @@ export class Client {
       try {
         body = JSON.parse(raw)
       } catch {
-        body = { message: raw.slice(0, 200) }
+        body = { message: mask(raw, this.apiKey).slice(0, 200) } // masked before it is cut, or a cut key would show
       }
       throw new ApiError(response.status, body, this.apiKey, response.headers.get('retry-after'))
     }
@@ -142,10 +150,10 @@ export class Client {
   }
 
   /** Reads change nothing, so 429 and 503 are retried after Retry-After. */
-  async get(path, query) {
+  async get(path, query, deadline) {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        return await this.request(path, query)
+        return await this.request(path, query, deadline)
       } catch (error) {
         if (!(error instanceof ApiError) || ![429, 503].includes(error.status) || attempt === MAX_TRANSIENT_RETRIES) throw error
         await this.sleep(retryAfter(error.retryAfter))
@@ -154,10 +162,10 @@ export class Client {
   }
 
   /** Every item of a paged listing, following nextOffset. */
-  async pages(path, query, key) {
+  async pages(path, query, key, deadline) {
     const items = []
     for (let offset = 0; offset !== null; ) {
-      const page = await this.get(path, { ...query, offset })
+      const page = await this.get(path, { ...query, offset }, deadline)
       const found = list(page, key)
       items.push(...found)
       offset = nextOffset(page, offset, found.length)
@@ -218,9 +226,10 @@ function modelPath(model) {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** A branchId or a branch slug such as `main`. An id never falls back to a slug that spells it. */
-export async function resolveBranch(client, model, branch) {
-  const branches = await client.pages(modelPath(model) + '/branches', {}, 'branches')
-  const ids = (match) => new Set(branches.filter((b) => typeof b.branchId === 'string' && match(b)).map((b) => b.branchId))
+export async function resolveBranch(client, model, branch, deadline) {
+  const branches = await client.pages(modelPath(model) + '/branches', {}, 'branches', deadline)
+  if (!branches.every((b) => typeof b.branchId === 'string' && (b.slug === undefined || typeof b.slug === 'string'))) throw new DalusError('Dalus sent a branch whose branchId or slug is not text')
+  const ids = (match) => new Set(branches.filter(match).map((b) => b.branchId))
   const byId = ids((b) => b.branchId.toLowerCase() === branch.toLowerCase())
   const bySlug = ids((b) => b.slug === branch)
   if (new Set([...byId, ...bySlug]).size > 1) throw new ConfigError(`${JSON.stringify(branch)} is one branch's id and another branch's slug; use the other value.`)
@@ -229,7 +238,7 @@ export async function resolveBranch(client, model, branch) {
     throw new NotFound(`No branch with id ${JSON.stringify(branch)}.`)
   }
   if (bySlug.size) return [...bySlug][0]
-  throw new NotFound(`No branch with slug ${JSON.stringify(branch)}. Branches: ${branches.map((b) => String(b.slug)).join(', ')}`)
+  throw new NotFound(`No branch with slug ${JSON.stringify(branch)}. Branches: ${branches.map((b) => b.slug ?? '(no slug)').join(', ')}`)
 }
 
 // ---- parameters --------------------------------------------------------------------------
@@ -428,10 +437,10 @@ function closeMatches(word, names) {
 
 /** Live, read-only access to one Dalus model branch. */
 export class Dalus {
-  constructor({ url, apiKey, model, branch = 'main', sleep, responseDeadlineMs }) {
+  constructor({ url, apiKey, model, branch = 'main', sleep, responseDeadlineMs, readDeadlineMs }) {
     if (!model) throw new ConfigError('Name the model: set DALUS_MODEL to its id (npm run models).')
     if (!KEY_TEXT.test(model)) throw new ConfigError('DALUS_MODEL must be a model id (npm run models); it has spaces or other characters an id cannot have.')
-    this.client = new Client({ url, apiKey, sleep, responseDeadlineMs })
+    this.client = new Client({ url, apiKey, sleep, responseDeadlineMs, readDeadlineMs })
     this.model = model
     this.branch = branch || 'main'
   }
@@ -441,11 +450,11 @@ export class Dalus {
     return new Dalus({ url: env.DALUS_API_URL, apiKey: env.DALUS_API_KEY, model: env.DALUS_MODEL, branch: env.DALUS_BRANCH || 'main', ...options })
   }
 
-  async #collection(branchId, name, revision) {
+  async #collection(branchId, name, revision, deadline) {
     const items = []
     const query = { branchId, collections: name, limit: PAGE_SIZE }
     for (let offset = 0; offset !== null; ) {
-      const page = await this.client.get(modelPath(this.model), { ...query, offset })
+      const page = await this.client.get(modelPath(this.model), { ...query, offset }, deadline)
       if (typeof page.revision !== 'string' || !page.model || typeof page.model !== 'object' || Array.isArray(page.model)) {
         throw new DalusError('Dalus sent a model read without a revision or model')
       }
@@ -460,11 +469,12 @@ export class Dalus {
 
   /** Read the branch: parts then variables at the parts' revision, restarting if it changed in between. */
   async snapshot() {
-    const branchId = await resolveBranch(this.client, this.model, this.branch)
+    const deadline = Date.now() + this.client.readDeadlineMs // one deadline for every request of this read
+    const branchId = await resolveBranch(this.client, this.model, this.branch, deadline)
     for (let attempt = 0; attempt < MAX_READ_ATTEMPTS; attempt += 1) {
-      const parts = await this.#collection(branchId, 'parts')
+      const parts = await this.#collection(branchId, 'parts', undefined, deadline)
       if (!parts) continue
-      const variables = await this.#collection(branchId, 'variables', parts.revision)
+      const variables = await this.#collection(branchId, 'variables', parts.revision, deadline)
       if (variables) return new Snapshot({ model: this.model, branch: this.branch, branchId, revision: parts.revision, parts: parts.items, variables: variables.items })
     }
     throw new DalusError('The model kept changing while it was being read; try again.')
@@ -489,7 +499,9 @@ export async function main(argv = process.argv.slice(2), { env = process.env, wr
     if (positionals.length !== 1 || !['models', 'list'].includes(command)) throw new ConfigError(USAGE)
     if (command === 'models') {
       const client = new Client({ url: env.DALUS_API_URL, apiKey: env.DALUS_API_KEY })
-      for (const model of await client.pages('/api/v1/models', {}, 'models')) out(`${clean(model.modelId)}  ${clean(model.name ?? '')}\n`)
+      const models = await client.pages('/api/v1/models', {}, 'models', Date.now() + client.readDeadlineMs)
+      if (!models.every((m) => typeof m.modelId === 'string' && (m.name === undefined || typeof m.name === 'string'))) throw new DalusError('Dalus sent a model whose modelId or name is not text')
+      for (const model of models) out(`${clean(model.modelId)}  ${clean(model.name ?? '')}\n`)
       return EXIT_OK
     }
     const dalus = Dalus.fromEnv({ ...env, DALUS_MODEL: values.model ?? env.DALUS_MODEL, DALUS_BRANCH: values.branch ?? env.DALUS_BRANCH })

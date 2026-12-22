@@ -108,6 +108,32 @@ function parseCheck(raw, index, seen) {
   return check
 }
 
+/** The first key given twice in one object of valid JSON text, or undefined. JSON.parse keeps only the
+ * last, so {"number": 20, "number": 40} would silently check 40. */
+function duplicateKey(text) {
+  const stack = [] // per open object: the keys seen and whether the next string is a key; null for an array
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i]
+    if (c === '{') stack.push({ keys: new Set(), expectKey: true })
+    else if (c === '[') stack.push(null)
+    else if (c === '}' || c === ']') stack.pop()
+    else if (c === ',' && stack.at(-1)) stack.at(-1).expectKey = true
+    else if (c === '"') {
+      let end = i + 1
+      while (text[end] !== '"') end += text[end] === '\\' ? 2 : 1
+      const top = stack.at(-1)
+      if (top?.expectKey) {
+        const key = JSON.parse(text.slice(i, end + 1)) // decoded, so "\u0063hecks" is "checks"
+        if (top.keys.has(key)) return key
+        top.keys.add(key)
+        top.expectKey = false
+      }
+      i = end
+    }
+  }
+  return undefined
+}
+
 /** The checks, each with `problem` when it is not valid; or `problem` for the whole file. */
 export function parseChecks(text) {
   let file
@@ -116,9 +142,11 @@ export function parseChecks(text) {
   } catch (error) {
     return { problem: `not JSON: ${error.message}`, checks: [] }
   }
+  const twice = duplicateKey(text)
+  if (twice !== undefined) return { problem: `key ${json(twice)} given twice in one object; JSON keeps only the last, so the file is refused`, checks: [] }
   if (!isObject(file) || !Array.isArray(file.checks)) return { problem: 'the file must be an object with a "checks" list', checks: [] }
   const extra = Object.keys(file).find((key) => key !== 'checks')
-  if (extra) return { problem: `unknown field ${json(extra)} at the top; only "checks"`, checks: [] }
+  if (extra !== undefined) return { problem: `unknown field ${json(extra)} at the top; only "checks"`, checks: [] }
   if (!file.checks.length) return { problem: 'no checks: a run that checks nothing would pass', checks: [] }
   const seen = new Set()
   return { checks: file.checks.map((raw, i) => parseCheck(raw, i, seen)) }
@@ -131,12 +159,14 @@ function readNumber(snapshot, ref) {
   if (typeof found.value !== 'number' || !Number.isFinite(found.value)) {
     throw new DalusError(`${found.name} in ${found.part ?? 'the model'} is ${found.quantity} in Dalus, not a finite number.`)
   }
+  if (found.status === 'nonFinite') throw new DalusError(`${found.name} in ${found.part ?? 'the model'} is ${found.quantity} but Dalus marks it nonFinite; not using it.`)
   return found
 }
 
 /** PASS, FAIL or ERROR for one valid check against one snapshot. */
 function evaluate(check, snapshot) {
-  const row = { id: check.id, title: check.title, op: check.op, inputs: [] }
+  const op = check.op === '==' && check.tolerance ? `== ±${showNumber(check.tolerance)}` : check.op
+  const row = { id: check.id, title: check.title, op, inputs: [] }
   const show = (number) => quantity(number, check.prefix, check.unit)
   try {
     const terms = check.sum.map((ref) => readNumber(snapshot, ref))
@@ -153,16 +183,18 @@ function evaluate(check, snapshot) {
       limit = found.value
     }
     row.limit = show(limit)
+    // Float noise scales with the numbers that produced a result, not with the result: 0.1 + 0.2 - 0.3 is
+    // 5.6e-17, and 18.1 - 18 is 0.1000000000000014. Anything within the allowance counts as exactly 0.
+    const magnitude = Math.max(Math.abs(limit), terms.reduce((total, p) => total + Math.abs(p.value), 0), check.op === '==' ? check.tolerance : 0)
+    const noise = RELATIVE_TOLERANCE * magnitude
     let difference = value - limit
-    if (Math.abs(difference) <= RELATIVE_TOLERANCE * Math.max(Math.abs(value), Math.abs(limit))) difference = 0 // float noise at the limit
-    const margin = { '<=': -difference, '<': -difference, '>=': difference, '>': difference, '==': check.tolerance - Math.abs(difference) }[check.op]
+    if (Math.abs(difference) <= noise) difference = 0
+    let margin = { '<=': -difference, '<': -difference, '>=': difference, '>': difference, '==': check.tolerance - Math.abs(difference) }[check.op]
+    if (Math.abs(margin) <= noise) margin = 0
     const pass = check.op === '<' || check.op === '>' ? margin > 0 : margin >= 0
     row.margin = show(margin === 0 ? 0 : Number(margin.toPrecision(MARGIN_DIGITS)))
     row.verdict = pass ? 'PASS' : 'FAIL'
-    if (!pass) {
-      const within = check.op === '==' ? ` within ${showNumber(check.tolerance)}` : ''
-      row.message = `${row.value} is not ${check.op} ${row.limit}${within} (margin ${row.margin})`
-    }
+    if (!pass) row.message = `${row.value} is not ${op} ${row.limit} (margin ${row.margin})`
   } catch (error) {
     if (!(error instanceof DalusError)) throw error
     Object.assign(row, { verdict: 'ERROR', message: error.message })
@@ -172,9 +204,10 @@ function evaluate(check, snapshot) {
 
 // ---- output ------------------------------------------------------------------------------
 
-/** Markdown text: control characters escaped, and every character markdown could act on. */
+/** Markdown text: control characters escaped, and every character markdown could act on, '.' and ':'
+ * included so a name such as www.example.com or https://… does not become a link. */
 export function escapeMarkdown(text) {
-  return clean(text).replace(/[\\`*_[\](){}<>|~&!$:@#]/g, '\\$&')
+  return clean(text).replace(/[\\`*_[\](){}<>|~&!$:@#.]/g, '\\$&')
 }
 
 /** XML text and attribute values; characters XML 1.0 cannot hold are written as \uXXXX. */
@@ -244,8 +277,11 @@ export function junit(result) {
   lines.push(`  <testsuite${attrs({ name: 'Dalus checks', ...counts, skipped: 0, timestamp: result.time })}>`, '    <properties>')
   for (const [name, value] of Object.entries({ model: result.model ?? '', branch: result.branch, revision: result.revision ?? '' })) lines.push(`      <property${attrs({ name, value })}/>`)
   lines.push('    </properties>')
-  for (const r of rows) {
-    const name = r.title ? `${r.id}: ${r.title}` : r.id
+  const names = new Set()
+  for (const [i, r] of rows.entries()) {
+    let name = r.title ? `${r.id}: ${r.title}` : r.id
+    if (names.has(name)) name += ` (#${i + 1})` // a repeated id; CI test reports would merge two testcases of one name
+    names.add(name)
     const compared = r.margin === undefined ? null : `requires value ${r.op} limit; value ${r.value}, limit ${r.limit}, margin ${r.margin}`
     const body = [compared, ...r.inputs.map(inputLine)].filter(Boolean).map(escapeXml).join('\n')
     if (r.verdict === 'PASS') {
@@ -263,12 +299,13 @@ export function junit(result) {
 
 export async function main(argv = process.argv.slice(2), { env = process.env, write = (text) => process.stdout.write(text), now = () => new Date(), sleep } = {}) {
   const secret = env.DALUS_API_KEY
-  const out = (text) => write(mask(text, secret))
+  const out = write // every free text is masked below, never the verdicts or the structure around them
+  const text = (x) => clean(mask(x, secret))
   let options
   try {
     options = parseArgs({ args: argv, options: { checks: { type: 'string' }, report: { type: 'string' }, junit: { type: 'string' } } }).values
   } catch (error) {
-    out(`error: ${clean(error.message)}\n${USAGE}\n`)
+    out(`error: ${text(error.message)}\n${USAGE}\n`)
     return EXIT_ERROR
   }
   const paths = {
@@ -305,15 +342,22 @@ export async function main(argv = process.argv.slice(2), { env = process.env, wr
     })
   }
 
-  // Mask the key in every text before any escaping, which could change how it is spelled (dal_ → dal\\_).
-  const scrub = (x) => (typeof x === 'string' ? mask(x, secret) : Array.isArray(x) ? x.map(scrub) : isObject(x) ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, scrub(v)])) : x)
-  Object.assign(result, scrub(result))
-  out(logText(result))
-  const report = mask(markdown(result), secret)
   let code = result.fileProblem || result.readError || count(result.rows, 'ERROR') ? EXIT_ERROR : count(result.rows, 'FAIL') ? EXIT_FAIL : EXIT_PASS
+  // Mask the key in the free text only, and before any escaping, which could change how it is spelled
+  // (dal_ → dal\\_). Verdicts, operators and the output's own structure are never masked: a key that
+  // happens to spell ERROR or test must not change a verdict or break the XML.
+  const free = (x) => (typeof x === 'string' ? mask(x, secret) : x)
+  for (const key of ['model', 'branch', 'revision', 'checksPath', 'readError', 'fileProblem']) result[key] = free(result[key])
+  result.rows = result.rows.map((r) => ({
+    ...r,
+    ...Object.fromEntries(['id', 'title', 'value', 'limit', 'margin', 'message'].map((key) => [key, free(r[key])])),
+    inputs: r.inputs.map((p) => ({ part: free(p.part), name: free(p.name), quantity: free(p.quantity) })),
+  }))
+  out(logText(result))
+  const report = markdown(result)
   const outputs = [
     [paths.report, () => writeFile(paths.report, report)],
-    [paths.junit, () => writeFile(paths.junit, mask(junit(result), secret))],
+    [paths.junit, () => writeFile(paths.junit, junit(result))],
     ...(env.GITHUB_STEP_SUMMARY ? [[env.GITHUB_STEP_SUMMARY, () => appendFile(env.GITHUB_STEP_SUMMARY, report)]] : []),
   ]
   for (const [path, save] of outputs) {
@@ -321,11 +365,11 @@ export async function main(argv = process.argv.slice(2), { env = process.env, wr
       await mkdir(dirname(path), { recursive: true })
       await save()
     } catch (error) {
-      out(`error: cannot write ${clean(path)}: ${clean(error.message)}\n`)
+      out(`error: cannot write ${text(path)}: ${text(error.message)}\n`)
       code = EXIT_ERROR
     }
   }
-  out(`report ${clean(paths.report)}, JUnit ${clean(paths.junit)}${env.GITHUB_STEP_SUMMARY ? ', job summary' : ''}\n`)
+  out(`report ${text(paths.report)}, JUnit ${text(paths.junit)}${env.GITHUB_STEP_SUMMARY ? ', job summary' : ''}\n`)
   return code
 }
 

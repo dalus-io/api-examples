@@ -54,7 +54,9 @@ lists the models the key can read.
   { "id": "MASS-01", "title": "Total mass under the launch allowance",
     "value": { "sum": [
       { "part": "Structure", "name": "mass", "unit": "gram", "prefix": "kilo" },
-      { "part": "Payload", "name": "mass", "unit": "gram", "prefix": "kilo" }
+      { "part": "Power subsystem", "name": "mass", "unit": "gram", "prefix": "kilo" },
+      { "part": "Payload", "name": "mass", "unit": "gram", "prefix": "kilo" },
+      { "part": "Avionics", "name": "mass", "unit": "gram", "prefix": "kilo" }
     ] },
     "op": "<=",
     "limit": { "part": "Launch", "name": "max_mass", "unit": "gram", "prefix": "kilo" } }
@@ -63,8 +65,8 @@ lists the models the key can read.
 
 - **`value`** is one parameter, or `{"sum": [...]}` of several.
 - **`limit`** is a parameter, or a number with its unit: `{"number": 4, "unit": "gram", "prefix": "kilo"}`.
-- **`op`** is one of `<=` `<` `>=` `>` `==`. With `==` you can add `"tolerance": 0.5`, in the same unit; without
-  one the values must be equal.
+- **`op`** is one of `<=` `<` `>=` `>` `==`. With `==` you can add `"tolerance": 0.5`, in the same unit, shown as
+  `== ±0.5`; without one the values must be equal.
 - **A parameter** is `{"part": ..., "name": ..., "unit": ...}`, with `"prefix"` when the value carries an SI prefix.
   The part is a label or a part id, and can be left out when the name is unique in the model. `"id"` in place of
   `"name"` names the variable by id, which stays the same when it is renamed.
@@ -76,8 +78,8 @@ lists the models the key can read.
   if Dalus could not recalculate it the check is an error. `PWR-01` reads `eclipse_depth_of_discharge` this way.
 
 The file is checked before anything is read. A check with a mistake, such as an unknown field or two units, is an
-error for that check alone; the others still run. A file that is not valid JSON, or that has no checks, stops the
-run.
+error for that check alone; the others still run. A file that is not valid JSON, that has no checks, or that gives
+one key twice in an object (JSON would keep only the last) stops the run.
 
 ## 4. Run it
 
@@ -103,8 +105,9 @@ report report.md, JUnit test-results/dalus-checks.xml
 
 - All values come from one read of the branch at one revision, printed at the top. Log it, and you know what a run
   checked.
-- The margin is how far the value is inside the limit; negative is over it. Values within one part in 10¹² of the
-  limit count as equal, so 0.9 + 1.2 + 0.4 + 1.1 kg is 3.6 kg.
+- The margin is how far the value is inside the limit; negative is over it. A difference within one part in 10¹²
+  of the numbers that produced it (the limit, each term of a sum, the tolerance) counts as zero, so
+  0.9 + 1.2 + 0.4 + 1.1 kg is 3.6 kg and 0.1 + 0.2 − 0.3 is 0, not more than 0.
 - The exit code is 0 when every check passes, 1 when any fails, and 2 when any is an error or Dalus could not be
   read. An error wins over a failure.
 - It writes `report.md` (the same table in Markdown, with the model, branch, revision and time) and
@@ -135,8 +138,8 @@ jobs:
           DALUS_API_KEY: ${{ secrets.DALUS_API_KEY }}
 ```
 
-**Bitbucket Pipelines.** Pipelines reads JUnit files under `test-results/` and shows them on the pipeline's Tests
-tab, failed checks first. Set the variables in **Repository settings > Repository variables**, with the key
+**Bitbucket Pipelines.** Pipelines picks up JUnit XML files from a `test-results/` folder and shows the results with
+the step, failures included. Set the variables in **Repository settings > Repository variables**, with the key
 secured.
 
 ```yaml
@@ -175,8 +178,11 @@ code, and the escaping of the outputs.
   the key never reaches another host. It is masked as `***` in the log, the report, the JUnit file and the job
   summary.
 - Names, labels and messages from the model are escaped: control characters in the log, Markdown in the report and
-  XML in the JUnit file, so a part label cannot break the table or add a link.
-- 429 and 503 answers are retried up to three times after `Retry-After` (at most 60 seconds). A response that
-  takes longer than five minutes in total is abandoned.
+  XML in the JUnit file, so a part label cannot break the table or add a link (`.` and `:` are escaped too, so
+  `www.example.com` stays text).
+- 429 and 503 answers are retried up to three times after `Retry-After` (at most 60 seconds). One response that
+  takes longer than five minutes in total is abandoned, and so is one read of the model (the branch listing and
+  every page and retry of the parts and the variables) that takes longer than ten minutes, so a server that
+  trickles bytes or names a next page forever cannot hold the job.
 - The read is strict. Pages must follow each other exactly, an empty later page or a repeated id is an error, and a
   model that keeps changing after four reads is an error rather than a half-read result.

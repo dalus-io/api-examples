@@ -45,6 +45,10 @@ const powerCheck = (extra = {}) => ({
   ...extra,
 })
 
+/** The environment for a child process: PATH and what the test sets, never this runner's
+ * GITHUB_STEP_SUMMARY or DALUS_* settings (this repository's own CI would post the fake run). */
+const childEnv = (extra = {}) => ({ PATH: process.env.PATH, ...env(extra) })
+
 /** Run verify with these checks (an object, or raw text); return the exit code, the log and every output file. */
 async function verify(checks, { extra = {}, argv = [] } = {}) {
   const checksPath = join(dir, 'checks.json')
@@ -116,6 +120,39 @@ describe('verdicts', () => {
   })
 })
 
+describe('floating point at the limit', () => {
+  const ledger = () => {
+    const part = fake.addPart('Ledger')
+    for (const [name, value] of [['a', 0.1], ['b', 0.2], ['c', -0.3], ['one', 1.1]]) fake.addVariable(name, value, null, null, part)
+  }
+  const cancel = (id, op, names) => ({ id, title: 'Cancels out', value: { sum: names.map((n) => ref('Ledger', n, null)) }, op, limit: { number: 0, unit: null } })
+
+  test('a sum that cancels to float noise is zero: > fails, >= and == pass, in any order', async () => {
+    ledger()
+    const orders = [['a', 'b', 'c'], ['c', 'b', 'a'], ['b', 'c', 'a']]
+    const checks = orders.flatMap((names, i) => [cancel(`GT${i}`, '>', names), cancel(`GE${i}`, '>=', names), cancel(`EQ${i}`, '==', names)])
+    const { log } = await verify({ checks })
+    for (let i = 0; i < orders.length; i += 1) {
+      assert.equal(verdictOf(log, `GT${i}`), 'FAIL', `GT${i}`)
+      assert.equal(verdictOf(log, `GE${i}`), 'PASS', `GE${i}`)
+      assert.equal(verdictOf(log, `EQ${i}`), 'PASS', `EQ${i}`)
+    }
+  })
+
+  test('== exactly at the tolerance passes, and the tolerance is shown', async () => {
+    ledger()
+    const { log, report } = await verify({
+      checks: [
+        { id: 'EQ18', title: 'Payload power', value: ref('Payload', 'power', 'watt'), op: '==', limit: { number: 18.1, unit: 'watt' }, tolerance: 0.1 },
+        { id: 'EQ1', title: 'One', value: ref('Ledger', 'one', null), op: '==', limit: { number: 1, unit: null }, tolerance: 0.1 },
+      ],
+    })
+    assert.match(log, /^EQ18 .*18 watt +== ±0\.1 +18\.1 watt +PASS +0 watt$/m)
+    assert.match(log, /^EQ1 .*PASS +0$/m)
+    assert.match(report, /\| == ±0\\\.1 \|/)
+  })
+})
+
 describe('never PASS on a value it cannot trust', () => {
   const errorOf = async (checks, pattern) => {
     const { code, log } = await verify({ checks })
@@ -146,6 +183,11 @@ describe('never PASS on a value it cannot trust', () => {
       else fake.variables.get(ids.payloadMass).value = value
       await errorOf([massCheck()], /not a finite number/)
     }
+  })
+
+  test('a finite number that Dalus marks nonFinite', async () => {
+    fake.variables.get(ids.payloadMass).valueStatus = 'nonFinite'
+    await errorOf([massCheck()], /marks it nonFinite/)
   })
 
   test('an ambiguous name', async () => {
@@ -241,6 +283,30 @@ describe('the checks file', () => {
     for (const [check] of cases) assert.equal(problems([check, valid])[1], null)
   })
 
+  test('a key given twice in any object stops the run: JSON would keep only the last', async () => {
+    const check = JSON.stringify(massCheck())
+    const cases = [
+      `{"checks": [], "checks": [${check}]}`,
+      `{"checks": [${check.replace('"op":"<="', '"op":">=","op":"<="')}]}`,
+      `{"checks": [${check.replace('"limit":{', '"limit":{"number":20,"number":40,')}]}`,
+      `{"checks": [${check}], "\\u0063hecks": []}`,
+    ]
+    for (const text of cases) assert.match(parseChecks(text).problem ?? '', /given twice/, text)
+    const fine = [
+      `{"checks": [${check}, ${check.replace('MASS-01', 'MASS-02')}]}`,
+      `{"checks": [${check.replace('Total mass', 'say \\"op\\": \\"<=\\", \\\\')}]}`,
+      `{"checks": [${check.replace('"op":"<="', '"op":"<=","tags":["op","op"]')}]}`,
+    ]
+    for (const text of fine) assert.doesNotMatch(parseChecks(text).problem ?? '', /given twice/, text)
+    const { code, log } = await verify(cases[2])
+    assert.equal(code, 2)
+    assert.match(log, /"number" given twice/)
+  })
+
+  test('an empty top-level key is an unknown field', () => {
+    assert.match(parseChecks(JSON.stringify({ checks: [massCheck()], '': 1 })).problem ?? '', /unknown field ""/)
+  })
+
   test('a duplicate id is a problem for the second check', () => {
     assert.match(problems([massCheck(), massCheck()])[1], /more than once/)
   })
@@ -285,6 +351,20 @@ describe('outputs', () => {
     assert.match(junit, new RegExp(`<property name="revision" value="${fake.revision()}"/>`))
   })
 
+  test('repeated check ids still give each JUnit testcase its own name', async () => {
+    const { junit } = await verify({ checks: [massCheck(), massCheck()] })
+    const names = [...junit.matchAll(/<testcase classname="dalus\.checks" name="([^"]*)"/g)].map((m) => m[1])
+    assert.equal(names.length, 2)
+    assert.equal(new Set(names).size, 2)
+  })
+
+  test('a label that looks like a web address does not become a link in the report', async () => {
+    fake.parts.find((p) => p.label === 'Launch').label = 'www.example.com'
+    const { report } = await verify({ checks: [massCheck({ limit: ref('www.example.com', 'max_mass', 'gram', 'kilo') })] })
+    assert.ok(report.includes('www\\.example\\.com'))
+    assert.ok(!report.includes('www.example.com'))
+  })
+
   test('names from the model are escaped in markdown, XML and the log', async () => {
     const evil = 'a|b <script>&\n\u001b[31m*x*'
     fake.parts.find((p) => p.label === 'Launch').label = evil
@@ -324,6 +404,20 @@ describe('outputs', () => {
     }
   })
 
+  test('a key that spells a verdict or an XML name changes neither the verdict nor the structure', async () => {
+    fake.variables.get(ids.maxMass).valueStatus = 'stale'
+    for (const key of ['ERROR', 'test']) {
+      fake.apiKey = key
+      const { code, log, report, junit } = await verify({ checks: [massCheck(), powerCheck()] }, { extra: { DALUS_API_KEY: key } })
+      assert.equal(code, 2, key)
+      assert.equal(verdictOf(log, 'MASS-01'), 'ERROR', key)
+      assert.equal(verdictOf(log, 'PWR-02'), 'PASS', key)
+      assert.match(report, /⚠️ ERROR/, key)
+      assert.equal(junit.match(/<testcase /g).length, 2, key)
+      assert.match(junit, /<error message="[^"]*" type="ERROR">/, key)
+    }
+  })
+
   test('output paths come from flags, then environment, then defaults, and folders are created', async () => {
     let log = ''
     const report = join(dir, 'a', 'r.md')
@@ -351,12 +445,30 @@ describe('outputs', () => {
     fake.setValue(ids.payloadPower, 30)
     const run = promisify(execFile)
     const script = join(HERE, '..', 'verify.mjs')
-    const error = await run(process.execPath, [script, '--report', join(dir, 'r.md'), '--junit', join(dir, 'j.xml')], { cwd: join(HERE, '..'), env: { ...process.env, ...env() } }).then(
+    const error = await run(process.execPath, [script, '--report', join(dir, 'r.md'), '--junit', join(dir, 'j.xml')], { cwd: join(HERE, '..'), env: childEnv() }).then(
       () => null,
       (e) => e,
     )
     assert.equal(error?.code, 1)
     assert.match(error.stdout, /PWR-02 .*FAIL/)
     assert.ok(!error.stdout.includes(API_KEY))
+  })
+
+  test('the script writes a job summary only when the test sets one', async () => {
+    const run = promisify(execFile)
+    const script = join(HERE, '..', 'verify.mjs')
+    const summary = join(dir, 'runner-summary.md')
+    const saved = process.env.GITHUB_STEP_SUMMARY
+    process.env.GITHUB_STEP_SUMMARY = summary // as on this repository's own CI runner
+    try {
+      await run(process.execPath, [script, '--report', join(dir, 'r.md'), '--junit', join(dir, 'j.xml')], { cwd: join(HERE, '..'), env: childEnv() })
+      await assert.rejects(readFile(summary, 'utf8'), { code: 'ENOENT' })
+      const mine = join(dir, 'mine.md')
+      await run(process.execPath, [script, '--report', join(dir, 'r.md'), '--junit', join(dir, 'j.xml')], { cwd: join(HERE, '..'), env: childEnv({ GITHUB_STEP_SUMMARY: mine }) })
+      assert.match(await readFile(mine, 'utf8'), /Dalus checks/)
+    } finally {
+      if (saved === undefined) delete process.env.GITHUB_STEP_SUMMARY
+      else process.env.GITHUB_STEP_SUMMARY = saved
+    }
   })
 })

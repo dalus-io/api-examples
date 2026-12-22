@@ -287,6 +287,26 @@ describe('branch and transport', () => {
     await assert.rejects(read(), (e) => !e.message.includes(API_KEY) && e.message.includes('***'))
   })
 
+  test('a non-JSON error body is masked before it is cut, so no part of the key shows', async () => {
+    fake.rawErrorBody = 'x'.repeat(190) + API_KEY
+    fake.apiKey = 'another-key' // the server refuses ours and echoes it across character 200
+    await assert.rejects(read(), (e) => e instanceof ApiError && !e.message.includes(API_KEY.slice(0, 10)) && !e.message.includes('k3y'))
+  })
+
+  test('a server that pages forever stops at the deadline of the whole read', async () => {
+    fake.endlessPages = true
+    await assert.rejects(read({ readDeadlineMs: 300 }), (e) => e instanceof DalusError && /reading the model took more than 0.3 seconds/i.test(e.message))
+  })
+
+  test('a branch slug or model name that is not text is an error, not a crash', async () => {
+    fake.branches[1].slug = { toString: 1 }
+    await assert.rejects(read({ branch: 'nope' }), (e) => e instanceof DalusError && /slug/.test(e.message))
+    fake.modelName = { toString: 1 }
+    const { code, out } = await cli(['models'])
+    assert.equal(code, 2)
+    assert.match(out, /^error: .*name/)
+  })
+
   test('a redirect is refused and the key does not follow it', async () => {
     const other = await new FakeDalus().start()
     try {

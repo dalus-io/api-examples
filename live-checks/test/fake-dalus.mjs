@@ -39,6 +39,10 @@ export class FakeDalus {
     this.rawBody = null // send this text as every 200 body
     this.dripMs = null // send each response one byte at a time, this far apart
     this.branchParts = {} // branchId -> parts that differ from main
+    this.apiKey = API_KEY // the key this server accepts
+    this.rawErrorBody = null // send this text as every error body
+    this.endlessPages = false // every model read names a next page, forever
+    this.modelName = 'Cubesat bus'
   }
 
   addPart(label, id = randomUUID()) {
@@ -98,6 +102,10 @@ export class FakeDalus {
   }
 
   error(req, res, status, code, message, headers) {
+    if (this.rawErrorBody !== null) {
+      res.writeHead(status, { 'Content-Length': Buffer.byteLength(this.rawErrorBody), ...headers })
+      return res.end(this.rawErrorBody)
+    }
     if (this.echoKeyInErrors) message += ` (got Authorization: ${req.headers.authorization})`
     this.send(res, status, { code, message, requestId: 'req-' + code }, headers)
   }
@@ -108,7 +116,7 @@ export class FakeDalus {
       res.writeHead(302, { Location: this.redirectTo + req.url, 'Content-Length': 0 })
       return res.end()
     }
-    if (req.headers.authorization !== 'Bearer ' + API_KEY) return this.error(req, res, 401, 'unauthorized', 'Invalid API key')
+    if (req.headers.authorization !== 'Bearer ' + this.apiKey) return this.error(req, res, 401, 'unauthorized', 'Invalid API key')
     if (this.unavailable > 0) {
       this.unavailable -= 1
       return this.error(req, res, 503, 'service_unavailable', 'Try again', { 'Retry-After': this.retryAfter })
@@ -121,7 +129,7 @@ export class FakeDalus {
     const query = Object.fromEntries(url.searchParams)
     const path = url.pathname.split('/').filter(Boolean)
     if (path.join('/') === 'api/v1/models') {
-      return this.send(res, 200, { models: [{ modelId: this.modelId, name: 'Cubesat bus', slug: 'cubesat-bus' }] })
+      return this.send(res, 200, { models: [{ modelId: this.modelId, name: this.modelName, slug: 'cubesat-bus' }] })
     }
     if (path.length === 5 && path[4] === 'branches') {
       if (path[3] !== this.modelId) return this.error(req, res, 404, 'not_found', 'Model not found')
@@ -154,6 +162,10 @@ export class FakeDalus {
         body.model.variables.push({ ...this.variables.get(this.duplicateVariable), name: 'twin' })
       }
       if (this.dropCollectionKey) body.model = {}
+      if (this.endlessPages) {
+        body.model[collection] = collection === 'parts' ? [{ id: `p${offset}`, label: 'x', attributeIds: [] }] : [{ id: `v${offset}`, name: 'x', unitName: null, prefix: null }]
+        body.nextOffset = offset + 1
+      }
       body = JSON.parse(JSON.stringify(body)) // answered from the state before any scheduled edit
       if (this.editAfterReads) {
         const [n, times] = this.editAfterReads
