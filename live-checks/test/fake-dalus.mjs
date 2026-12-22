@@ -43,6 +43,8 @@ export class FakeDalus {
     this.rawErrorBody = null // send this text as every error body
     this.endlessPages = false // every model read names a next page, forever
     this.modelName = 'Cubesat bus'
+    this.revisionOverride = undefined // send this revision on every model read
+    this.successStatus = null // answer reads with this 2xx status instead of 200
     this.ignoreLimit = false // a broken server: one page holds every element, past the limit asked for
   }
 
@@ -88,6 +90,8 @@ export class FakeDalus {
 
   send(res, status, body, headers = {}) {
     if (this.omitRevision && body && typeof body === 'object') delete body.revision
+    if (this.revisionOverride !== undefined && body && typeof body === 'object' && 'revision' in body) body.revision = this.revisionOverride
+    if (status === 200 && this.successStatus) status = this.successStatus
     const data = Buffer.from(this.rawBody !== null && status === 200 ? this.rawBody : JSON.stringify(body))
     res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': data.length, ...headers })
     if (this.dripMs === null) return res.end(data)

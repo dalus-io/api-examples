@@ -179,7 +179,8 @@ code, and the escaping of the outputs.
   summary.
 - Names, labels, values and messages from the model, and the ids and titles from `checks.json`, have their control
   characters escaped everywhere. In the report each one is a Markdown code span (a backtick in it becomes `'`), which a CommonMark or GitHub Flavored Markdown renderer never turns
-  into a link, emphasis or HTML, so a part label such as `www.example.com` stays text and cannot break the table.
+  into a link, emphasis or HTML, so a part label such as `www.example.com` stays text. In a table cell a `|` is
+  shown as `∣`, so no text can break the table.
   In the JUnit file they are XML-escaped.
 - 429 and 503 answers are retried up to three times after `Retry-After` (at most 60 seconds), unless the wait
   would pass the read's deadline, which then stops it at once. One response that

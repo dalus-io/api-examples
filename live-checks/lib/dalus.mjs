@@ -11,7 +11,8 @@
 // Node 20+, no dependencies.
 
 import { isIPv6 } from 'node:net'
-import { pathToFileURL } from 'node:url'
+import { realpathSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
 const USER_AGENT = 'dalus-live-checks-example/1.0'
@@ -118,6 +119,10 @@ export class Client {
         await response.body?.cancel()
         throw new ConfigError(`${this.baseUrl} answered with a redirect (${response.status}) to ${JSON.stringify(clean(response.headers.get('location') ?? ''))}. Set DALUS_API_URL to the final https origin.`)
       }
+      if (response.ok && response.status !== 200) {
+        await response.body?.cancel()
+        throw new DalusError(`Dalus answered a read with status ${response.status}; only 200 is a complete answer.`)
+      }
       raw = new Uint8Array(await response.arrayBuffer())
     } catch (error) {
       if (error instanceof DalusError) throw error
@@ -147,8 +152,9 @@ export class Client {
     let body
     try {
       body = JSON.parse(text)
-    } catch (error) {
-      throw new DalusError(`Dalus sent a response that is not JSON: ${error.message}`)
+    } catch {
+      // The parser's message quotes the body, which could hold part of the key: name only what was sent.
+      throw new DalusError(`Dalus sent a ${response.status} response that is not JSON (content-type ${JSON.stringify(clean(mask(response.headers.get('content-type') ?? 'none', this.apiKey)))}).`)
     }
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new DalusError('Dalus sent a response that is not a JSON object')
     checkDepth(body)
@@ -470,7 +476,7 @@ export class Dalus {
     const query = { branchId, collections: name, limit: PAGE_SIZE }
     for (let offset = 0; offset !== null; ) {
       const page = await this.client.get(modelPath(this.model), { ...query, offset }, deadline)
-      if (typeof page.revision !== 'string' || !page.model || typeof page.model !== 'object' || Array.isArray(page.model)) {
+      if (typeof page.revision !== 'string' || !page.revision || !page.model || typeof page.model !== 'object' || Array.isArray(page.model)) {
         throw new DalusError('Dalus sent a model read without a revision or model')
       }
       revision ??= page.revision
@@ -541,7 +547,17 @@ export async function main(argv = process.argv.slice(2), { env = process.env, wr
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+/** Whether the module at this URL is the script Node was started with, also through a symlinked file or
+ * folder (macOS /tmp, CI workspaces): comparing the URL with process.argv[1] alone would never run main. */
+export function isMainModule(url) {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(url))
+  } catch {
+    return false
+  }
+}
+
+if (isMainModule(import.meta.url)) {
   try {
     process.exitCode = await main()
   } catch (error) {

@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { mkdtemp, rm, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, test } from 'node:test'
 
 import { AmbiguousName, ApiError, ConfigError, Dalus, DalusError, NotFound, StaleValue, UnitMismatch, clean, main, showNumber } from '../lib/dalus.mjs'
 import { API_KEY, FakeDalus, cubesat } from './fake-dalus.mjs'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 let fake, ids, slept
 
@@ -344,6 +352,23 @@ describe('branch and transport', () => {
     assert.equal(showNumber(3.6000000000000005), '3.6')
   })
 
+  test('an empty or non-text revision is an error', async () => {
+    for (const revision of ['', 7]) {
+      fake.revisionOverride = revision
+      await assert.rejects(read(), (e) => e instanceof DalusError && /revision/.test(e.message), String(revision))
+    }
+  })
+
+  test('a successful read must be 200 exactly', async () => {
+    fake.successStatus = 206
+    await assert.rejects(read(), (e) => e instanceof DalusError && /206/.test(e.message))
+  })
+
+  test('a body that is not JSON is named without quoting it, so no part of the key shows', async () => {
+    fake.rawBody = API_KEY.slice(0, 20) + ' trailing'
+    await assert.rejects(read(), (e) => e instanceof DalusError && /not JSON/.test(e.message) && !e.message.includes('k3y'))
+  })
+
   test('a redirect is refused and the key does not follow it', async () => {
     const other = await new FakeDalus().start()
     try {
@@ -420,6 +445,22 @@ describe('command line', () => {
     const { code, out } = await cli(['frobnicate'])
     assert.equal(code, 2)
     assert.match(out, /usage/)
+  })
+
+  test('the command line runs when started through a symlinked file or folder', async () => {
+    const links = await mkdtemp(join(tmpdir(), 'live-checks-links-'))
+    try {
+      await symlink(ROOT, join(links, 'folder'))
+      await symlink(join(ROOT, 'lib', 'dalus.mjs'), join(links, 'dalus.mjs'))
+      const run = promisify(execFile)
+      const env = { PATH: process.env.PATH, DALUS_API_URL: fake.url, DALUS_API_KEY: API_KEY, DALUS_MODEL: fake.modelId }
+      for (const script of [join(links, 'folder', 'lib', 'dalus.mjs'), join(links, 'dalus.mjs')]) {
+        const { stdout } = await run(process.execPath, [script, 'models'], { env })
+        assert.match(stdout, new RegExp(fake.modelId), script)
+      }
+    } finally {
+      await rm(links, { recursive: true, force: true })
+    }
   })
 
   test('clean escapes control characters and keeps spaces', () => {

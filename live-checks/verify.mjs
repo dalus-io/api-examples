@@ -12,10 +12,9 @@
 
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
-import { Dalus, DalusError, clean, mask, quantity, showNumber } from './lib/dalus.mjs'
+import { Dalus, DalusError, clean, isMainModule, mask, quantity, showNumber } from './lib/dalus.mjs'
 
 export const EXIT_PASS = 0
 export const EXIT_FAIL = 1
@@ -163,6 +162,19 @@ function readNumber(snapshot, ref) {
   return found
 }
 
+/** The sum with Neumaier's compensation, so the order of the terms does not change the result:
+ * 1e16 + 1 + 1 + 10000 is 10000000000010002 either way, not 10000000000010000 in one order. */
+function compensatedSum(values) {
+  let sum = 0
+  let lost = 0
+  for (const x of values) {
+    const next = sum + x
+    lost += Math.abs(sum) >= Math.abs(x) ? sum - next + x : x - next + sum
+    sum = next
+  }
+  return sum + lost
+}
+
 /** PASS, FAIL or ERROR for one valid check against one snapshot. */
 function evaluate(check, snapshot) {
   const op = check.op === '==' && check.tolerance ? `== ±${showNumber(check.tolerance)}` : check.op
@@ -173,7 +185,7 @@ function evaluate(check, snapshot) {
     row.inputs.push(...terms)
     const twice = terms.find((p, i) => terms.findIndex((q) => q.id === p.id) !== i)
     if (twice) throw new DalusError(`The sum counts ${twice.name} (id ${twice.id}) twice: two of its entries name the same variable in Dalus.`)
-    const value = terms.reduce((total, p) => total + p.value, 0)
+    const value = compensatedSum(terms.map((p) => p.value))
     if (!Number.isFinite(value)) throw new DalusError('The sum is too large to be a finite number.')
     row.value = show(value)
     let limit = check.limit.number
@@ -208,13 +220,13 @@ function evaluate(check, snapshot) {
 
 /**
  * Text from the model or the checks file as a Markdown code span: nothing in a code span is a link,
- * emphasis or HTML in any CommonMark or GFM renderer. Backticks become ', and in a table cell | is
- * written \\|, which GFM reads as | inside the cell.
+ * emphasis or HTML in any CommonMark or GFM renderer. Backticks become ', and in a table cell | becomes
+ * ∣ (U+2223): GFM splits a row at a pipe before it reads code spans, and \\| is not safe after a backslash.
  */
 export function markdownCode(text, { inTable = false } = {}) {
   const inner = clean(text ?? '').replaceAll('`', "'")
   if (!inner) return ''
-  return '`' + (inTable ? inner.replaceAll('|', '\\|') : inner) + '`'
+  return '`' + (inTable ? inner.replaceAll('|', '∣') : inner) + '`'
 }
 
 /** XML text and attribute values; characters XML 1.0 cannot hold are written as \uXXXX. */
@@ -227,7 +239,9 @@ export function escapeXml(text) {
 const inputLine = (p) => `${p.part ?? '(no part)'} / ${p.name} = ${p.quantity}`
 const count = (rows, verdict) => rows.filter((r) => r.verdict === verdict).length
 
-function totals(rows) {
+function totals(result) {
+  if (result.fileProblem) return 'checks file error, nothing was checked (1 error)' // as in the JUnit file
+  const rows = result.rows
   const errors = count(rows, 'ERROR')
   return `${rows.length} checks: ${count(rows, 'PASS')} passed, ${count(rows, 'FAIL')} failed, ${errors} error${errors === 1 ? '' : 's'}`
 }
@@ -248,7 +262,7 @@ function logText(result) {
     ...r.inputs.map((p) => `  ${clean(r.id)}  ${clean(inputLine(p))}`),
   ])
   if (details.length) lines.push('', ...details)
-  lines.push('', totals(result.rows))
+  lines.push('', totals(result))
   return lines.join('\n') + '\n'
 }
 
@@ -257,7 +271,7 @@ export function markdown(result) {
   const code = (text) => markdownCode(text)
   const cell = (text) => markdownCode(text, { inTable: true })
   const lines = [
-    `### ${failed} Dalus checks: ${totals(result.rows)}`,
+    `### ${failed} Dalus checks: ${totals(result)}`,
     '',
     `model ${code(result.model ?? '(not set)')}, branch ${code(result.branch)}, revision ${code(result.revision ?? '(not read)')}, read ${result.time}`,
     '',
@@ -290,8 +304,8 @@ export function junit(result) {
     // Unique by construction: CI test reports merge testcases of one name, so append (#n) until unused.
     const base = r.title ? `${r.id}: ${r.title}` : r.id
     let name = base
-    for (let n = i + 1; names.has(name); n += 1) name = `${base} (#${n})`
-    names.add(name)
+    for (let n = i + 1; names.has(escapeXml(name)); n += 1) name = `${base} (#${n})` // compared as written
+    names.add(escapeXml(name))
     const compared = r.margin === undefined ? null : `requires value ${r.op} limit; value ${r.value}, limit ${r.limit}, margin ${r.margin}`
     const body = [r.message, compared, ...r.inputs.map(inputLine)].filter(Boolean).map(escapeXml).join('\n') // the reason first
     if (r.verdict === 'PASS') {
@@ -390,7 +404,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, wr
   return code
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url)) {
   try {
     process.exitCode = await main()
   } catch (error) {

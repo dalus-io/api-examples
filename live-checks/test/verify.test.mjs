@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, test } from 'node:test'
@@ -142,6 +142,18 @@ describe('floating point at the limit', () => {
     }
   })
 
+  test('the order of the terms never changes the value or the verdict', async () => {
+    const part = fake.addPart('Edge')
+    const names = ['big', 'one', 'also_one', 'small']
+    for (const [name, value] of [['big', 1e16], ['one', 1], ['also_one', 1], ['small', 10000]]) fake.addVariable(name, value, 'watt', null, part)
+    const at = (id, order) => ({ id, title: 'Edge', value: { sum: order.map((n) => ref('Edge', n, 'watt')) }, op: '<=', limit: { number: 1e16, unit: 'watt' } })
+    const { log } = await verify({ checks: [at('FWD', names), at('REV', [...names].reverse())] })
+    const row = (id) => new RegExp(`^${id} +Edge +(.*)$`, 'm').exec(log)?.[1]
+    assert.equal(verdictOf(log, 'FWD'), verdictOf(log, 'REV'))
+    assert.equal(verdictOf(log, 'FWD'), 'FAIL') // 1e16 + 10002 is 10002 over, past the 10000 allowance
+    assert.equal(row('FWD'), row('REV'))
+  })
+
   test('terms whose sizes overflow are an ERROR, never a PASS on an infinite allowance', async () => {
     const part = fake.addPart('Huge')
     fake.addVariable('up', 1.5e308, 'watt', null, part)
@@ -280,6 +292,16 @@ describe('the checks file', () => {
     assert.equal(fake.requests.length, 0)
   })
 
+  test('a checks file problem is counted as an error in the log and the report headline', async () => {
+    for (const text of ['{"checks": []}', '{']) {
+      const { log, report } = await verify(text)
+      for (const out of [log, report]) {
+        assert.match(out, /checks file error/, text)
+        assert.doesNotMatch(out, /0 errors/, text)
+      }
+    }
+  })
+
   test('a missing file is an error', async () => {
     let log = ''
     const code = await main(['--checks', join(dir, 'none.json'), '--report', join(dir, 'r.md'), '--junit', join(dir, 'j.xml')], { env: env(), write: (t) => (log += t) })
@@ -396,6 +418,13 @@ describe('outputs', () => {
     assert.equal(new Set(names).size, 3, names.join(' / '))
   })
 
+  test('JUnit names are unique as written, so a line break and the text \\u000a cannot collide', async () => {
+    const { junit } = await verify({ checks: [massCheck({ id: 'a\nb', title: 'T' }), massCheck({ id: 'a\\u000ab', title: 'T' })] })
+    const names = [...junit.matchAll(/<testcase classname="dalus\.checks" name="([^"]*)"/g)].map((m) => m[1])
+    assert.equal(names.length, 2)
+    assert.equal(new Set(names).size, 2, names.join(' / '))
+  })
+
   test('text from the model or the checks file is never outside a code span, so no renderer can link it', async () => {
     const web = 'www.example.com https://x.example user@example.com'
     fake.parts.find((p) => p.label === 'Launch').label = web
@@ -418,7 +447,7 @@ describe('outputs', () => {
     fake.variables.get(ids.maxMass).valueStatus = 'stale'
     const { log, report, junit } = await verify({ checks: [massCheck({ title: 'T | <b>', limit: ref(evil, 'max_mass', 'gram', 'kilo') })] })
     assert.ok(!log.includes('\u001b') && !report.includes('\u001b') && !junit.includes('\u001b'))
-    assert.ok(report.includes('| `T \\| <b>` |'))
+    assert.ok(report.includes('| `T ∣ <b>` |'))
     assert.ok(report.includes('a|b <script>&\\u000a\\u001b[31m*x*'))
     assert.doesNotMatch(outsideCode(report), /script|<b>/)
     assert.ok(junit.includes('a|b &lt;script&gt;&amp;\\u000a\\u001b[31m*x*'))
@@ -427,7 +456,8 @@ describe('outputs', () => {
 
   test('escaping helpers', () => {
     assert.equal(markdownCode('a_b|c`d'), "`a_b|c'd`")
-    assert.equal(markdownCode('a|b', { inTable: true }), '`a\\|b`')
+    assert.equal(markdownCode('a|b', { inTable: true }), '`a∣b`') // U+2223: GFM splits a cell at any pipe a backslash cannot be trusted to escape
+    for (const title of ['X\\|Y', 'X\\\\|Y', 'X|Y']) assert.ok(!markdownCode(title, { inTable: true }).includes('|'), title)
     assert.equal(markdownCode(''), '')
     assert.equal(escapeXml('<"\'&>\u0000\ufffe'), '&lt;&quot;&apos;&amp;&gt;\\u0000\\ufffe')
   })
@@ -519,6 +549,22 @@ describe('outputs', () => {
     } finally {
       if (saved === undefined) delete process.env.GITHUB_STEP_SUMMARY
       else process.env.GITHUB_STEP_SUMMARY = saved
+    }
+  })
+
+  test('the script runs when started through a symlinked file or folder', async () => {
+    const links = await mkdtemp(join(tmpdir(), 'live-checks-links-'))
+    try {
+      await symlink(join(HERE, '..'), join(links, 'folder'))
+      await symlink(join(HERE, '..', 'verify.mjs'), join(links, 'verify.mjs'))
+      const run = promisify(execFile)
+      for (const script of [join(links, 'folder', 'verify.mjs'), join(links, 'verify.mjs')]) {
+        const error = await run(process.execPath, [script, '--checks', EXAMPLE, '--report', join(dir, 'r.md'), '--junit', join(dir, 'j.xml')], { env: childEnv({ DALUS_API_URL: 'http://127.0.0.1:1' }) }).then(() => null, (e) => e)
+        assert.equal(error?.code, 2, script)
+        assert.match(error.stdout, /Dalus checks/, script)
+      }
+    } finally {
+      await rm(links, { recursive: true, force: true })
     }
   })
 })
