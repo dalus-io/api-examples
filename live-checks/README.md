@@ -9,7 +9,7 @@ value. There is no copy of the numbers in the repository.
 The job never reports PASS on a value it cannot trust. A changed unit, a formula Dalus could not recalculate, a
 name that matches two variables or a model that changed while it was read are all errors, not passes.
 
-It is Node 20 or later with no dependencies: [`lib/dalus.mjs`](lib/dalus.mjs) reads the model,
+It is Node 20.6 or later with no dependencies: [`lib/dalus.mjs`](lib/dalus.mjs) reads the model,
 [`verify.mjs`](verify.mjs) runs the checks in [`checks.json`](checks.json). It uses the Dalus public API (v1,
 alpha) and only reads.
 
@@ -123,7 +123,28 @@ wrote report report.md, JUnit test-results/dalus-checks.xml
   `--junit` after npm's `--` (`npm run verify -- --checks release.json`; without the `--`, npm takes the flag
   for itself and the run either stops with a usage error or checks `checks.json`), or with `DALUS_CHECKS`, `DALUS_REPORT` and `DALUS_JUNIT`.
 
-## 5. In CI
+## 5. Before you push
+
+Run the same checks on your machine first, so a CI run that fails is news, not a typo. Keep the settings in a
+`.env` file instead of exports: copy [`.env.example`](.env.example) to `.env` (it is git-ignored) and fill it in, then
+
+```sh
+npm run check     # the same as npm run verify, with the settings read from .env
+npm test          # only if you changed verify.mjs or lib/dalus.mjs
+```
+
+Variables already set in your shell win over `.env`. `npm run check` writes `report.md` and the JUnit file locally;
+both are git-ignored. To run it on every push, add a git hook (`.git/hooks/pre-push`, made executable):
+
+```sh
+#!/bin/sh
+cd live-checks && npm run -s check
+```
+
+A failing check then stops the push; `git push --no-verify` skips the hook when you mean to push anyway.
+Coding agents get the same instructions in [`AGENTS.md`](AGENTS.md).
+
+## 6. In CI
 
 Store the key as a secret and the origin and model as variables.
 

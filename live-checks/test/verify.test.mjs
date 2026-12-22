@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, test } from 'node:test'
@@ -561,6 +561,16 @@ describe('outputs', () => {
       if (saved === undefined) delete process.env.GITHUB_STEP_SUMMARY
       else process.env.GITHUB_STEP_SUMMARY = saved
     }
+  })
+
+  test('npm run check reads the key and model from a .env file, so a run before CI needs no exports', async () => {
+    const app = join(dir, 'app')
+    for (const f of ['package.json', 'verify.mjs', 'checks.json', 'lib']) await cp(join(HERE, '..', f), join(app, f), { recursive: true })
+    await writeFile(join(app, '.env'), `DALUS_API_URL=${fake.url}\nDALUS_API_KEY=${API_KEY}\nDALUS_MODEL=${fake.modelId}\n`)
+    const run = promisify(execFile)
+    const { stdout } = await run('npm', ['run', '-s', 'check'], { cwd: app, env: { PATH: process.env.PATH } })
+    assert.match(stdout, /4 checks: 4 passed, 0 failed, 0 errors/)
+    assert.ok(!stdout.includes(API_KEY))
   })
 
   test('the script runs when started through a symlinked file or folder', async () => {

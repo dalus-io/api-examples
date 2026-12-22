@@ -5,12 +5,13 @@
   "license": "MIT",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=20.6"
   },
   "scripts": {
     "models": "node lib/dalus.mjs models",
     "list": "node lib/dalus.mjs list",
     "verify": "node verify.mjs",
+    "check": "node --env-file=.env verify.mjs",
     "test": "node --test"
   }
 }
