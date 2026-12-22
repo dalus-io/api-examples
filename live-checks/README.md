@@ -1,0 +1,182 @@
+# Check your Dalus model in CI
+
+Your engineers keep the numbers that decide whether a design closes in the Dalus system model: battery limits,
+loads, masses, data volumes. This example turns a short list of engineering checks into a CI job. Each run reads
+the current values from Dalus, evaluates every check, and shows PASS, FAIL or ERROR for each one in the log, on
+the run's summary page and as a test report. When someone changes a value in Dalus, the next run checks the new
+value. There is no copy of the numbers in the repository.
+
+The job never reports PASS on a value it cannot trust. A changed unit, a formula Dalus could not recalculate, a
+name that matches two variables or a model that changed while it was read are all errors, not passes.
+
+It is Node 20 or later with no dependencies: [`lib/dalus.mjs`](lib/dalus.mjs) reads the model,
+[`verify.mjs`](verify.mjs) runs the checks in [`checks.json`](checks.json). It uses the Dalus public API (v1,
+alpha) and only reads.
+
+<!-- Demo: docs/demo.gif (to be recorded) -->
+
+## 1. Before you start
+
+- Your Dalus team needs the public API turned on. During the alpha, ask Dalus to enable it.
+- Create a key in Dalus: **Account settings > API keys > Create API key** with the **Viewer** preset (Read model
+  data), limited to the models it needs. The key is shown once; keep it in your CI secrets.
+  A key acts as you and never has more access than you do.
+- Set the environment:
+
+```sh
+export DALUS_API_URL=https://eu.app.dalus.io   # your Dalus origin: app., eu.app. or au.app.dalus.io
+export DALUS_API_KEY=...                       # read it from your secret store
+export DALUS_MODEL=<modelId>                   # npm run models
+export DALUS_BRANCH=main                       # optional: a branch slug or id, main by default
+```
+
+## 2. Find the names
+
+```console
+$ npm run list -- --search power
+# branch main, revision 6f1c…
+Avionics / power = 9 watt
+Payload / power = 18 watt
+Power subsystem / eclipse_depth_of_discharge = 13.125 percentage
+Power subsystem / max_depth_of_discharge = 30 percentage
+Power subsystem / solar_array_power = 36 watt
+```
+
+Each line is `part / variable = value prefix unit`; `--search` matches part labels and names. `npm run models`
+lists the models the key can read.
+
+## 3. Write the checks
+
+[`checks.json`](checks.json) holds the checks for a small cubesat. One of them:
+
+```json
+{ "checks": [
+  { "id": "MASS-01", "title": "Total mass under the launch allowance",
+    "value": { "sum": [
+      { "part": "Structure", "name": "mass", "unit": "gram", "prefix": "kilo" },
+      { "part": "Payload", "name": "mass", "unit": "gram", "prefix": "kilo" }
+    ] },
+    "op": "<=",
+    "limit": { "part": "Launch", "name": "max_mass", "unit": "gram", "prefix": "kilo" } }
+] }
+```
+
+- **`value`** is one parameter, or `{"sum": [...]}` of several.
+- **`limit`** is a parameter, or a number with its unit: `{"number": 4, "unit": "gram", "prefix": "kilo"}`.
+- **`op`** is one of `<=` `<` `>=` `>` `==`. With `==` you can add `"tolerance": 0.5`, in the same unit; without
+  one the values must be equal.
+- **A parameter** is `{"part": ..., "name": ..., "unit": ...}`, with `"prefix"` when the value carries an SI prefix.
+  The part is a label or a part id, and can be left out when the name is unique in the model. `"id"` in place of
+  `"name"` names the variable by id, which stays the same when it is renamed.
+- **Units.** Every parameter states its unit and prefix as `npm run list` shows them, and `"unit": null` for none.
+  Both sides of a check must be in the same unit and prefix: there is no conversion. If someone changes a unit
+  or prefix in Dalus, the check is an error instead of comparing 0.12 kWh with 120 Wh.
+- **Derived figures.** A check compares values; it does not compute them. When you need a figure such as the depth
+  of discharge over an eclipse, add a variable with a formula in Dalus. The API returns the formula's result, and
+  if Dalus could not recalculate it the check is an error. `PWR-01` reads `eclipse_depth_of_discharge` this way.
+
+The file is checked before anything is read. A check with a mistake, such as an unknown field or two units, is an
+error for that check alone; the others still run. A file that is not valid JSON, or that has no checks, stops the
+run.
+
+## 4. Run it
+
+```console
+$ npm run verify
+Dalus checks: model 3f2a…, branch main, revision 6f1c…
+4 checks from checks.json
+
+CHECK    TITLE                                                      VALUE              OP  LIMIT          VERDICT  MARGIN
+PWR-01   Eclipse depth of discharge stays within the battery limit  13.125 percentage  <=  30 percentage  PASS     16.875 percentage
+PWR-02   Sunlit load within the solar array output                  39 watt            <=  36 watt        FAIL     -3 watt
+MASS-01  Total mass under the launch allowance                      3.6 kilo gram      <=  4 kilo gram    PASS     0.4 kilo gram
+DATA-01  Daily downlink carries a day of payload data               1200 mega byte     >=  850 mega byte  PASS     350 mega byte
+
+FAIL PWR-02: 39 watt is not <= 36 watt (margin -3 watt)
+  PWR-02  Payload / power = 30 watt
+  PWR-02  Avionics / power = 9 watt
+  …
+
+4 checks: 3 passed, 1 failed, 0 errors
+report report.md, JUnit test-results/dalus-checks.xml
+```
+
+- All values come from one read of the branch at one revision, printed at the top. Log it, and you know what a run
+  checked.
+- The margin is how far the value is inside the limit; negative is over it. Values within one part in 10¹² of the
+  limit count as equal, so 0.9 + 1.2 + 0.4 + 1.1 kg is 3.6 kg.
+- The exit code is 0 when every check passes, 1 when any fails, and 2 when any is an error or Dalus could not be
+  read. An error wins over a failure.
+- It writes `report.md` (the same table in Markdown, with the model, branch, revision and time) and
+  `test-results/dalus-checks.xml` (JUnit XML, one test per check). Change the paths with `--checks`, `--report` and
+  `--junit`, or `DALUS_CHECKS`, `DALUS_REPORT` and `DALUS_JUNIT`.
+
+## 5. In CI
+
+Store the key as a secret and the origin and model as variables.
+
+**GitHub Actions.** When `GITHUB_STEP_SUMMARY` is set, as it is in every Actions job, the Markdown report is added
+to the run's summary page.
+
+```yaml
+jobs:
+  dalus-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm run verify
+        working-directory: live-checks
+        env:
+          DALUS_API_URL: ${{ vars.DALUS_API_URL }}
+          DALUS_MODEL: ${{ vars.DALUS_MODEL }}
+          DALUS_API_KEY: ${{ secrets.DALUS_API_KEY }}
+```
+
+**Bitbucket Pipelines.** Pipelines reads JUnit files under `test-results/` and shows them on the pipeline's Tests
+tab, failed checks first. Set the variables in **Repository settings > Repository variables**, with the key
+secured.
+
+```yaml
+pipelines:
+  default:
+    - step:
+        name: Dalus checks
+        image: node:22
+        script:
+          - cd live-checks
+          - npm run verify
+        artifacts:
+          - live-checks/report.md
+```
+
+GitLab CI shows the same file as a test report with `artifacts: reports: junit: live-checks/test-results/dalus-checks.xml`
+and `when: always`.
+
+To run the checks every night as well as on every push, add a schedule to the workflow or pipeline; a change in
+Dalus does not start a run by itself.
+
+## Tests
+
+```sh
+npm test
+```
+
+The tests run against [`test/fake-dalus.mjs`](test/fake-dalus.mjs), a small stand-in for the API, and cover the
+lookups, units, stale and non-finite values, paging and a model that changes during a read, each verdict and exit
+code, and the escaping of the outputs.
+
+## Safety notes
+
+- It only sends GET requests. A Viewer key is all it needs.
+- The key goes only to `https://` origins (plain `http://` only for `localhost`), and redirects are refused, so
+  the key never reaches another host. It is masked as `***` in the log, the report, the JUnit file and the job
+  summary.
+- Names, labels and messages from the model are escaped: control characters in the log, Markdown in the report and
+  XML in the JUnit file, so a part label cannot break the table or add a link.
+- 429 and 503 answers are retried up to three times after `Retry-After` (at most 60 seconds). A response that
+  takes longer than five minutes in total is abandoned.
+- The read is strict. Pages must follow each other exactly, an empty later page or a repeated id is an error, and a
+  model that keeps changing after four reads is an error rather than a half-read result.

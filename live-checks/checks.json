@@ -1,0 +1,44 @@
+{
+  "checks": [
+    {
+      "id": "PWR-01",
+      "title": "Eclipse depth of discharge stays within the battery limit",
+      "value": { "part": "Power subsystem", "name": "eclipse_depth_of_discharge", "unit": "percentage" },
+      "op": "<=",
+      "limit": { "part": "Power subsystem", "name": "max_depth_of_discharge", "unit": "percentage" }
+    },
+    {
+      "id": "PWR-02",
+      "title": "Sunlit load within the solar array output",
+      "value": {
+        "sum": [
+          { "part": "Payload", "name": "power", "unit": "watt" },
+          { "part": "Avionics", "name": "power", "unit": "watt" }
+        ]
+      },
+      "op": "<=",
+      "limit": { "part": "Power subsystem", "name": "solar_array_power", "unit": "watt" }
+    },
+    {
+      "id": "MASS-01",
+      "title": "Total mass under the launch allowance",
+      "value": {
+        "sum": [
+          { "part": "Structure", "name": "mass", "unit": "gram", "prefix": "kilo" },
+          { "part": "Power subsystem", "name": "mass", "unit": "gram", "prefix": "kilo" },
+          { "part": "Payload", "name": "mass", "unit": "gram", "prefix": "kilo" },
+          { "part": "Avionics", "name": "mass", "unit": "gram", "prefix": "kilo" }
+        ]
+      },
+      "op": "<=",
+      "limit": { "part": "Launch", "name": "max_mass", "unit": "gram", "prefix": "kilo" }
+    },
+    {
+      "id": "DATA-01",
+      "title": "Daily downlink carries a day of payload data",
+      "value": { "part": "Communications", "name": "daily_downlink_capacity", "unit": "byte", "prefix": "mega" },
+      "op": ">=",
+      "limit": { "part": "Payload", "name": "daily_data_volume", "unit": "byte", "prefix": "mega" }
+    }
+  ]
+}

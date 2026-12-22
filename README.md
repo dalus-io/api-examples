@@ -5,6 +5,7 @@ Working examples for the [Dalus](https://dalus.io) public API (v1, alpha).
 | Example | What it shows |
 |---|---|
 | [live-parameters](live-parameters) | Read parameters from your Dalus model where your code runs, with unit checks, so a change in Dalus reaches the next run without a copy in the repository |
+| [live-checks](live-checks) | Run engineering checks declared in a JSON file against the live values of your Dalus model in CI, with a table in the log, a job summary and a JUnit test report |
 | [parameter-sync](parameter-sync) | Check in CI that parameters in your code match the variables in your Dalus model, and write the repository's values into Dalus, refusing any write planned on an outdated read |
 
 [![live-parameters demo](live-parameters/docs/demo.gif)](live-parameters)
