@@ -162,8 +162,9 @@ function readNumber(snapshot, ref) {
   return found
 }
 
-/** The sum with Neumaier's compensation, so the order of the terms does not change the result:
- * 1e16 + 1 + 1 + 10000 is 10000000000010002 either way, not 10000000000010000 in one order. */
+/** The sum with Neumaier's compensation, so the order of the terms rarely matters: 1e16 + 1 + 1 + 10000
+ * is 10000000000010002 either way. It is not exactly rounded, so a result within the one-part-in-10^12
+ * noise allowance can still depend on the order; anything that far from the limit is a tie, not a margin. */
 function compensatedSum(values) {
   let sum = 0
   let lost = 0

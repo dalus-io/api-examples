@@ -393,7 +393,10 @@ export class Snapshot {
 
   #part(part) {
     if (UUID.test(part)) {
-      // A UUID names a part by id only: it never falls back to a part labelled with that text.
+      // A UUID names a part by id only: it never falls back to a part labelled with that text, and a
+      // part whose label spells another part's id makes the name ambiguous.
+      const labelledAsId = [...this.parts.values()].some((p) => p.label === part && p.id !== part)
+      if (this.parts.has(part) && labelledAsId) throw new AmbiguousName(`${JSON.stringify(part)} is one part's id and another part's label; rename that part in Dalus.`)
       if (this.parts.has(part)) return part
       throw new NotFound(`No part with id ${JSON.stringify(part)} on this branch.`)
     }

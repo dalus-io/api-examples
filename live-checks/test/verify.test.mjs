@@ -142,7 +142,7 @@ describe('floating point at the limit', () => {
     }
   })
 
-  test('the order of the terms never changes the value or the verdict', async () => {
+  test('the order of the terms does not change the value or the verdict', async () => {
     const part = fake.addPart('Edge')
     const names = ['big', 'one', 'also_one', 'small']
     for (const [name, value] of [['big', 1e16], ['one', 1], ['also_one', 1], ['small', 10000]]) fake.addVariable(name, value, 'watt', null, part)
@@ -160,7 +160,8 @@ describe('floating point at the limit', () => {
     for (const [name, value] of [['a', 1.2], ['b', 0.1], ['c', -0.1], ['d', -1.2]]) fake.addVariable(name, value, 'watt', null, part)
     const at = (id, order) => ({ id, title: 'Tiny', value: { sum: order.map((n) => ref('Tiny', n, 'watt')) }, op: '<', limit: { number: 2.6e-12, unit: 'watt' } })
     const { log } = await verify({ checks: [at('ONE', ['a', 'b', 'c', 'd']), at('TWO', ['b', 'c', 'a', 'd'])] })
-    assert.equal(verdictOf(log, 'ONE'), verdictOf(log, 'TWO'), log)
+    assert.equal(verdictOf(log, 'ONE'), 'FAIL', log) // 0 vs 2.6e-12 is within the 2.6e-12 allowance: a tie, and a tie is not <
+    assert.equal(verdictOf(log, 'TWO'), verdictOf(log, 'ONE'), log)
   })
 
   test('terms whose sizes overflow are an ERROR, never a PASS on an infinite allowance', async () => {

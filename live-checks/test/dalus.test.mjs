@@ -64,6 +64,13 @@ describe('lookups', () => {
     assert.equal(snap.parameter({ name: 'power', part: second }).value, 4)
   })
 
+  test('a part labelled with another part\'s id makes that id ambiguous', async () => {
+    const impostor = fake.addPart(ids.avionics)
+    fake.addVariable('power', 60, 'watt', null, impostor)
+    const snap = await read()
+    assert.throws(() => snap.parameter({ name: 'power', part: ids.avionics }), (e) => e instanceof AmbiguousName && /rename that part/.test(e.message))
+  })
+
   test('an unknown name suggests close ones', async () => {
     const snap = await read()
     assert.throws(() => snap.parameter({ name: 'max_depth_of_dischrge' }), (e) => e instanceof NotFound && e.message.includes('max_depth_of_discharge'))

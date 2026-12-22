@@ -112,8 +112,8 @@ wrote report report.md, JUnit test-results/dalus-checks.xml
   read. An error wins over a failure.
 - It writes `report.md` (the same table in Markdown, with the model, branch, revision and time) and
   `test-results/dalus-checks.xml` (JUnit XML, one test per check). Change the paths with `--checks`, `--report` and
-  `--junit` after npm's `--` (`npm run verify -- --checks release.json`; without the `--`, npm keeps the flag
-  and the run checks `checks.json`), or with `DALUS_CHECKS`, `DALUS_REPORT` and `DALUS_JUNIT`.
+  `--junit` after npm's `--` (`npm run verify -- --checks release.json`; without the `--`, npm takes the flag
+  for itself and the run either stops with a usage error or checks `checks.json`), or with `DALUS_CHECKS`, `DALUS_REPORT` and `DALUS_JUNIT`.
 
 ## 5. In CI
 
