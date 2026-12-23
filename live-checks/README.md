@@ -142,9 +142,22 @@ cd live-checks && npm run -s check
 ```
 
 A failing check then stops the push; `git push --no-verify` skips the hook when you mean to push anyway.
-Coding agents get the same instructions in [`AGENTS.md`](AGENTS.md).
+Coding agents get the same instructions in [`AGENTS.md`](AGENTS.md): see the next section.
 
-## 6. In CI
+## 6. With a coding agent
+
+[`AGENTS.md`](AGENTS.md) tells coding agents how to work in this folder. Codex, Cursor and other agents that
+follow the AGENTS.md convention read it on their own when they work here; Claude Code reads
+[`CLAUDE.md`](CLAUDE.md), which imports it. Copy the folder into your repository and both come along. Give the agent
+a `.env` (or the environment) so it can run the checks itself. For example:
+
+| You ask | The agent should |
+|---|---|
+| "Add a check that the payload's daily data volume stays under 1000 MB." | find `Payload / daily_data_volume` and its unit with `npm run list -- --search data`, add the check to `checks.json` with `mega` `byte` on both sides, run `npm run check` and tell you the result |
+| "CI failed on MASS-01. What happened?" | run `npm run check` or read `report.md`, and tell you the value, the limit, the margin and which masses it added. It does not raise the limit or drop a term unless you ask for that |
+| "PWR-02 says unit mismatch." | tell you which unit Dalus has now and which the check expects, and ask which one is right. It does not convert the number |
+
+## 7. In CI
 
 Store the key as a secret and the origin and model as variables.
 

@@ -14,6 +14,9 @@ Working examples for the [Dalus](https://dalus.io) public API (v1, alpha).
 
 [![parameter-sync demo](parameter-sync/docs/demo.gif)](parameter-sync)
 
+[live-checks](live-checks) carries an [`AGENTS.md`](live-checks/AGENTS.md) for coding agents: copy the folder into
+your repository and an agent can add checks and explain failures the same way CI runs them.
+
 The API reference for your instance is at `<your Dalus origin>/api/v1/docs`, for example
 `https://app.dalus.io/api/v1/docs`.
 
